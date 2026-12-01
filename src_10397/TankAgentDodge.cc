@@ -1,8 +1,8 @@
-#include "ZcyBot.h"
+#include "TankAgent.h"
 
 // TankTrouble dodge controller adapted to SeedCup frame actions and circular tanks.
 namespace TankTrouble {
-    bool ZcyBot::movingCurve(uint64_t globalSteps, int direction, int rotation,
+    bool TankAgent::movingCurve(uint64_t globalSteps, int direction, int rotation,
                                     const Pose& cur, int angleGran,
                                     uint64_t* rotatingSteps, uint64_t* straightSteps)
     {
@@ -51,11 +51,11 @@ namespace TankTrouble {
         return false;
     }
 
-    ZcyBot::DodgeStrategy ZcyBot::tryRotatingWithMoving(uint64_t globalSteps)
+    TankAgent::DodgeStrategy TankAgent::tryRotatingWithMoving(uint64_t globalSteps)
     {
         const auto& segment = *threat;
         util::Vec v1 = segment.direction;
-        util::Vec vt = unit(zcyPose.angle);
+        util::Vec vt = unit(agentPose.angle);
         DodgeStrategy strategy;
         int direction = vt * v1 >= 0 ? MOVING_FORWARD
                 :MOVING_BACKWARD;
@@ -74,7 +74,7 @@ namespace TankTrouble {
                                                    (MOVING_FORWARD | ROTATING_CCW) :
                                                    (MOVING_BACKWARD | ROTATING_CCW);
         bestRotationOp = rotateCwOp;
-        if(movingCurve(globalSteps, direction, ROTATING_CW, zcyPose, 2, &rs, &ms))
+        if(movingCurve(globalSteps, direction, ROTATING_CW, agentPose, 2, &rs, &ms))
         {
             strategy.push_back({rotateCwOp, rs});
             if(ms > 0)
@@ -84,7 +84,7 @@ namespace TankTrouble {
         bestRotatingStep = rs;
         bestStraightStep = ms;
         rs = 0; ms = 0;
-        if(movingCurve(globalSteps, direction, ROTATING_CCW, zcyPose, 2, &rs, &ms))
+        if(movingCurve(globalSteps, direction, ROTATING_CCW, agentPose, 2, &rs, &ms))
         {
             strategy.push_back({rotateCcwOp, rs});
             if(ms > 0)
@@ -103,7 +103,7 @@ namespace TankTrouble {
         return strategy;
     }
 
-    ZcyBot::DodgeStrategy ZcyBot::dodgeToSide(uint64_t globalSteps, const Pose& cur,
+    TankAgent::DodgeStrategy TankAgent::dodgeToSide(uint64_t globalSteps, const Pose& cur,
                                           int witchSide, int angleGran)
     {
         DodgeStrategy strategy;
@@ -213,23 +213,23 @@ namespace TankTrouble {
         return strategy;
     }
 
-    ZcyBot::DodgeStrategy ZcyBot::tryRotatingAndMoving(uint64_t globalSteps)
+    TankAgent::DodgeStrategy TankAgent::tryRotatingAndMoving(uint64_t globalSteps)
     {
         const auto& segment = *threat;
         util::Vec v1 = segment.direction;
-        util::Vec v2 = zcyPose.pos - segment.start;
+        util::Vec v2 = agentPose.pos - segment.start;
         DodgeStrategy strategy;
         if(v1.cross(v2) >= 0)
         {
-            strategy = dodgeToSide(globalSteps, zcyPose, RIGHT_SIDE, 2);
+            strategy = dodgeToSide(globalSteps, agentPose, RIGHT_SIDE, 2);
             if(strategy.empty())
-                strategy = dodgeToSide(globalSteps, zcyPose, LEFT_SIDE, 2);
+                strategy = dodgeToSide(globalSteps, agentPose, LEFT_SIDE, 2);
         }
         else
         {
-            strategy = dodgeToSide(globalSteps, zcyPose, LEFT_SIDE, 2);
+            strategy = dodgeToSide(globalSteps, agentPose, LEFT_SIDE, 2);
             if(strategy.empty())
-                strategy = dodgeToSide(globalSteps, zcyPose, RIGHT_SIDE, 2);
+                strategy = dodgeToSide(globalSteps, agentPose, RIGHT_SIDE, 2);
         }
         return strategy;
     }

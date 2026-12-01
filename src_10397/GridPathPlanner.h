@@ -17,31 +17,31 @@ namespace TankTrouble
     const static int HORIZON_VERTICAL_COST = 10;
     const static int DIAGONAL_COST = 14;
 
-    class ZcyPathPlanner
+    class GridPathPlanner
     {
     public:
-        typedef std::deque<std::pair<int, int>> ZcyPathResult;
-        ZcyPathPlanner() = default;
+        typedef std::deque<std::pair<int, int>> Route;
+        GridPathPlanner() = default;
         void init(std::vector<std::vector<int>> grid) { map = std::move(grid); }
-        ZcyPathResult findRoute(int sx, int sy, int ex, int ey);
+        Route findRoute(int sx, int sy, int ex, int ey);
 
     private:
-        struct ZcyPathNode
+        struct Node
         {
             int x, y;
             int id, parentId;
             int G, H, F;
-            ZcyPathNode(int _x, int _y, int gridId):
+            Node(int _x, int _y, int gridId):
                 x(_x), y(_y), id(gridId),
                 parentId(-1), G(0), H(0), F(0){}
         };
         int getGridId(int x, int y) const;
 
         int getRoute(int sx, int sy, int ex, int ey);
-        void addToOpenList(std::unique_ptr<ZcyPathNode>&& node);
-        std::vector<ZcyPathNode> getReachable(int x, int y);
-        static int calcG(ZcyPathNode* parent, ZcyPathNode* cur);
-        static int calcH(ZcyPathNode* cur, int ex, int ey);
+        void addToOpenList(std::unique_ptr<Node>&& node);
+        std::vector<Node> getReachable(int x, int y);
+        static int calcG(Node* parent, Node* cur);
+        static int calcH(Node* cur, int ex, int ey);
 
         std::vector<std::vector<int>> map;
 
@@ -50,7 +50,7 @@ namespace TankTrouble
         EntryList entryList;
         std::unordered_set<int> openSet;
         std::unordered_set<int> closedSet;
-        std::unordered_map<int, std::unique_ptr<ZcyPathNode>> nodes;
+        std::unordered_map<int, std::unique_ptr<Node>> nodes;
     };
 }
 

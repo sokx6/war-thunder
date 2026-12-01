@@ -1,5 +1,5 @@
 {
   "runtime": "cpp",
   "entrypoint": "main.cpp",
-  "sources": ["ZcyBot.cc", "ZcyPattern.cc", "ZcyReaction.cc", "ZcyDodge.cc", "ZcyPathPlanner.cc", "Vec.cc"]
+  "sources": ["TankAgent.cc", "TankAgentPattern.cc", "TankAgentReaction.cc", "TankAgentDodge.cc", "GridPathPlanner.cc", "Vec.cc"]
 }

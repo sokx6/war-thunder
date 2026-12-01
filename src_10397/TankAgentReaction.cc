@@ -1,19 +1,19 @@
-#include "ZcyBot.h"
+#include "TankAgent.h"
 #include <algorithm>
 #include <cmath>
 
 namespace TankTrouble {
 
-ZcyBot::ShellReaction ZcyBot::describeShell(Pose opponent, Vec source, Vec ray,
+TankAgent::ShellReaction TankAgent::describeShell(Pose opponent, Vec source, Vec ray,
                                             double drive, double turn) const {
     const Vec rel=opponent.pos-source, axis=unit(opponent.angle), side(-ray.y(),ray.x());
     const double mirror=axis*side<0.0 ? -1.0 : 1.0;
     const Vec span(0.40*axis.x(),0.40*axis.y());
     return {rel*ray/1.2,(rel*side)*mirror,axis*ray,drive,turn*mirror,mirror,
-            free(opponent.pos+span,zcyPose.pos),free(opponent.pos-span,zcyPose.pos)};
+            free(opponent.pos+span,agentPose.pos),free(opponent.pos-span,agentPose.pos)};
 }
 
-Action ZcyBot::anticipateReaction(const Observation& obs, Action move) {
+Action TankAgent::anticipateReaction(const Observation& obs, Action move) {
     const Pose enemy{enemyPos,obs.enemyHeading};
     const Vec facing=unit(enemy.angle);
     const int prior=(obs.frame+2)%3;
@@ -42,7 +42,7 @@ Action ZcyBot::anticipateReaction(const Observation& obs, Action move) {
         reactionFrame=obs.frame;
         previousTarget=enemyPos;
     }
-    const Vec line=enemyPos-zcyPose.pos;
+    const Vec line=enemyPos-agentPose.pos;
     const double range=line.norm();
     if (!move.fire || obs.reload>0.1 || range<2.5 || range>5.6 || reactionCount<8 ||
         shotsSinceHit<1 || lastClearLine!=obs.frame) return move;
@@ -95,7 +95,7 @@ Action ZcyBot::anticipateReaction(const Observation& obs, Action move) {
         }
         return total;
     };
-    const Pose original=advance(zcyPose,move.forward,move.turn);
+    const Pose original=advance(agentPose,move.forward,move.turn);
     const double initial=coverage(original);
     if (initial>0.88) return move;
     const Vec side(-line.y()/range,line.x()/range);
@@ -111,14 +111,14 @@ Action ZcyBot::anticipateReaction(const Observation& obs, Action move) {
         if (!sameThrottle && !changeThrottle) continue;
         for (double offset : {-0.78, -0.53, -0.27, 0.0, 0.27, 0.53, 0.78}) {
             const Vec target = enemyPos + Vec(side.x() * offset, side.y() * offset);
-            const Vec lead = target - zcyPose.pos;
+            const Vec lead = target - agentPose.pos;
             const double heading = std::atan2(-lead.y(), lead.x()) * degrees;
-            const double initialTurn = std::clamp(std::remainder(zcyPose.angle - heading, 360.0) / TURN_STEP, -1.0, 1.0);
-            const Pose guess = advance(zcyPose, throttle, initialTurn);
+            const double initialTurn = std::clamp(std::remainder(agentPose.angle - heading, 360.0) / TURN_STEP, -1.0, 1.0);
+            const Pose guess = advance(agentPose, throttle, initialTurn);
             const Vec fromMuzzle = target - guess.pos;
             const double aim = std::atan2(-fromMuzzle.y(), fromMuzzle.x()) * degrees;
-            const double turn = std::clamp(std::remainder(zcyPose.angle - aim, 360.0) / TURN_STEP, -1.0, 1.0);
-            const Pose hull = advance(zcyPose, throttle, turn);
+            const double turn = std::clamp(std::remainder(agentPose.angle - aim, 360.0) / TURN_STEP, -1.0, 1.0);
+            const Pose hull = advance(agentPose, throttle, turn);
             if (!checkFeasible(1, hull, 0.03) || (hull.pos - obs.zone).norm() > zoneLimit) continue;
             if (baselineShellSafe && !checkFeasible(2, advance(hull, throttle, 0.0), 0.03)) continue;
             const double probability = coverage(hull);
@@ -133,7 +133,7 @@ Action ZcyBot::anticipateReaction(const Observation& obs, Action move) {
     return selected;
 }
 
-Action ZcyBot::useObservedAim(const Observation& obs, Action move) {
+Action TankAgent::useObservedAim(const Observation& obs, Action move) {
     const bool followed=lastAimFrame==obs.frame-1 && lastAimFrame>=0;
     const bool hurt=followed && lastTargetHealth-obs.selfHp>5.0;
     if (followed && enemyShotFrame==obs.frame) {
@@ -157,13 +157,13 @@ Action ZcyBot::useObservedAim(const Observation& obs, Action move) {
         if (s.frame<0 || age<0 || age>5) continue;
         const double left=0.5+age*1.2,right=std::min(s.wall-0.001,left+1.2);
         if (right<left) continue;
-        const Vec rel=zcyPose.pos-s.origin;
+        const Vec rel=agentPose.pos-s.origin;
         const double along=std::clamp(rel*s.ray,left,right);
         if ((rel-Vec(along*s.ray.x(),along*s.ray.y())).norm()<0.435) s.hit=true;
     }
-    lastAimFrame=obs.frame; lastTargetPose=zcyPose; lastTargetVelocity=ownVelocity;
+    lastAimFrame=obs.frame; lastTargetPose=agentPose; lastTargetVelocity=ownVelocity;
     lastTargetReload=obs.reload; lastTargetHealth=obs.selfHp;
-    const Vec line=enemyPos-zcyPose.pos;
+    const Vec line=enemyPos-agentPose.pos;
     const double range=line.norm();
     if (obs.reload>0.1 || !move.fire || range<2.15 || range>5.2 || shotsSinceHit<1 ||
         lastClearLine!=obs.frame || !followed) return move;
@@ -174,7 +174,7 @@ Action ZcyBot::useObservedAim(const Observation& obs, Action move) {
     const double lateral=velocity*side,radial=velocity*axis;
     const double mirror=std::copysign(1.0,std::abs(lateral)>0.035 ? lateral : targetAxis*side);
     const double reload=std::clamp(15-(obs.frame-enemyShotFrame),0,15)/10.0;
-    const double room=lateralRoom(enemyPos,zcyPose.pos,obs.zone,obs.zoneRadius);
+    const double room=lateralRoom(enemyPos,agentPose.pos,obs.zone,obs.zoneRadius);
     double support=0.0;
     std::array<double,11> votes{};
     for (const auto& s : enemyExamples) {
@@ -190,20 +190,20 @@ Action ZcyBot::useObservedAim(const Observation& obs, Action move) {
         }
     }
     if (support<1.6) return move;
-    const Pose base=advance(zcyPose,move.forward,move.turn);
+    const Pose base=advance(agentPose,move.forward,move.turn);
     const Vec baseRay=unit(base.angle);
     if (baseRay*axis<=0.6 || clearShot(base.pos,baseRay,enemyPos,1,0.24)) return move;
-    const double original=mirror*((base.pos-zcyPose.pos)*side+
+    const double original=mirror*((base.pos-agentPose.pos)*side+
         ((enemyPos-base.pos)*axis)*(baseRay*side)/(baseRay*axis));
     const int originalBin=std::clamp(int(std::lround(original/0.16))+5,0,10);
     const int winner=int(std::max_element(votes.begin(),votes.end())-votes.begin());
     if (votes[winner]<votes[originalBin]+0.18*support || votes[winner]<0.53*support) return move;
     const double lead=(winner-5)*0.16*mirror;
     const Vec target=enemyPos+Vec(lead*side.x(),lead*side.y());
-    const Vec aim=target-zcyPose.pos;
+    const Vec aim=target-agentPose.pos;
     const double angle=std::atan2(-aim.y(),aim.x())*57.29577951308232;
-    const double turn=std::clamp(std::remainder(zcyPose.angle-angle,360.0)/TURN_STEP,-1.0,1.0);
-    const Pose next=advance(zcyPose,move.forward,turn);
+    const double turn=std::clamp(std::remainder(agentPose.angle-angle,360.0)/TURN_STEP,-1.0,1.0);
+    const Pose next=advance(agentPose,move.forward,turn);
     if (checkFeasible(1,next,0.025) && clearShot(next.pos,unit(next.angle),target,5,0.32) &&
         (next.pos-obs.zone).norm()<=std::max((base.pos-obs.zone).norm(),obs.zoneRadius-0.1)+0.01)
         move.turn=turn;

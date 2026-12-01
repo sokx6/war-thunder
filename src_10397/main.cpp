@@ -1,4 +1,4 @@
-#include "ZcyBot.h"
+#include "TankAgent.h"
 #include "picojson.h"
 #include <iostream>
 #include <limits>
@@ -13,7 +13,7 @@ Vec point(const Json& object) {
 }
 
 int main() {
-    std::unique_ptr<ZcyBot> bot;
+    std::unique_ptr<TankAgent> bot;
     std::string line;
     while (std::getline(std::cin, line)) {
         Json message;
@@ -27,7 +27,7 @@ int main() {
                 for (const Json& cell : row.get<picojson::array>()) cells.push_back(int(cell.get<double>()));
                 grid.push_back(std::move(cells));
             }
-            bot = std::make_unique<ZcyBot>(std::move(grid));
+            bot = std::make_unique<TankAgent>(std::move(grid));
         } else if (type == "obs" && bot) {
             const auto& me = message.get("self");
             const auto& enemy = message.get("enemy");

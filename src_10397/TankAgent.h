@@ -1,6 +1,6 @@
 #pragma once
 #include "Vec.h"
-#include "ZcyPathPlanner.h"
+#include "GridPathPlanner.h"
 #include <array>
 #include <cstdint>
 #include <utility>
@@ -9,7 +9,7 @@
 namespace TankTrouble {
 using util::Vec;
 using Grid = std::vector<std::vector<int>>;
-struct Pose { Vec pos; double angle; }; // Zcy bot uses counterclockwise angles in screen coordinates.
+struct Pose { Vec pos; double angle; }; // Tank agent uses counterclockwise angles in screen coordinates.
 struct Action { double forward = 0, turn = 0; bool fire = false; };
 struct Shell { Vec pos, direction; double remaining; };
 struct Observation {
@@ -23,9 +23,9 @@ struct Observation {
     double enemyHp, enemyHeading, selfHp; // Heading uses the same convention as self.angle.
 };
 
-class ZcyBot {
+class TankAgent {
 public:
-    explicit ZcyBot(Grid terrain);
+    explicit TankAgent(Grid terrain);
     Action decide(const Observation& obs);
 
 private:
@@ -40,8 +40,8 @@ private:
         double length = -1.0;
     };
     Grid grid;
-    ZcyPathPlanner search;
-    Pose zcyPose{Vec(), 0};
+    GridPathPlanner search;
+    Pose agentPose{Vec(), 0};
     Vec enemyPos;
     bool madeContact = false;
     int previousFrame = -1;
@@ -171,7 +171,8 @@ private:
     AimTrial lastShot{-1, Vec(), Vec(), 0, 0};
     // ===== 进阶人机判断：会预判但打不中（官方分档显示它对我们的伤害几乎为 0）=====
     bool advancedOpponent = false;
-    int advSeenShells = 0;
+    std::vector<Shell> advPreviousIncoming;
+    int advPreviousFrame = -1;
     double advLeadSum = 0.0;
     int advLeadN = 0;
     double advHpStart = -1.0;

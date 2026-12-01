@@ -1,13 +1,23 @@
 param(
+    [string]$SourceDir = 'src',
+    [string]$Date = (Get-Date -Format 'yyyyMMdd'),
+    [string]$Version = 'v1',
     [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$sourceDir = Join-Path $repoRoot 'src'
+$sourceDir = Join-Path $repoRoot $SourceDir
 $distDir = Join-Path $repoRoot 'dist'
-$outputPath = Join-Path $distDir 'submission.zip'
+$outputPath = Join-Path $distDir "submission_${Date}_${Version}.zip"
+
+if ($Date -notmatch '^\d{8}$') {
+    throw 'Date must use YYYYMMDD format.'
+}
+if ($Version -notmatch '^[A-Za-z0-9._-]+$') {
+    throw 'Version may contain only letters, numbers, dots, underscores, and hyphens.'
+}
 
 if (-not (Test-Path -LiteralPath $sourceDir -PathType Container)) {
     throw "Source directory not found: $sourceDir"
@@ -47,7 +57,7 @@ if (-not (Test-Path -LiteralPath $distDir -PathType Container)) {
     New-Item -ItemType Directory -Path $distDir | Out-Null
 }
 if ((Test-Path -LiteralPath $outputPath) -and -not $Force) {
-    throw "Output already exists: $outputPath. Use -Force to replace it."
+    throw "Output already exists: $outputPath. Choose another version or use -Force to replace it."
 }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem

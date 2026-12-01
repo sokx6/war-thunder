@@ -1,4 +1,4 @@
-#include "ZcyPathPlanner.h"
+#include "GridPathPlanner.h"
 
 #include <cassert>
 #include <cmath>
@@ -8,9 +8,9 @@ namespace TankTrouble
     const static int dx[] = {0, -1, -1, -1, 0, 1, 1, 1};
     const static int dy[] = {-1, -1, 0, 1, 1, 1, 0, -1};
 
-    ZcyPathPlanner::ZcyPathResult ZcyPathPlanner::findRoute(int sx, int sy, int ex, int ey)
+    GridPathPlanner::Route GridPathPlanner::findRoute(int sx, int sy, int ex, int ey)
     {
-        ZcyPathResult res;
+        Route res;
         int id = getRoute(sx, sy, ex, ey);
         while(id != -1)
         {
@@ -24,25 +24,25 @@ namespace TankTrouble
         return res;
     }
 
-    int ZcyPathPlanner::getGridId(int x, int y) const { return y * static_cast<int>(map.front().size()) + x; }
+    int GridPathPlanner::getGridId(int x, int y) const { return y * static_cast<int>(map.front().size()) + x; }
 
-    int ZcyPathPlanner::calcG(ZcyPathNode* parent, ZcyPathNode* cur)
+    int GridPathPlanner::calcG(Node* parent, Node* cur)
     {
         assert(parent != nullptr && cur != nullptr);
         int curG = (cur->x == parent->x || cur->y == parent->y) ? HORIZON_VERTICAL_COST : DIAGONAL_COST;
         return parent->G + curG;
     }
 
-    int ZcyPathPlanner::calcH(ZcyPathNode* cur, int ex, int ey)
+    int GridPathPlanner::calcH(Node* cur, int ex, int ey)
     {
         assert(cur != nullptr);
         int dx = std::abs(ex - cur->x), dy = std::abs(ey - cur->y);
         return HORIZON_VERTICAL_COST * std::max(dx, dy) + (DIAGONAL_COST - HORIZON_VERTICAL_COST) * std::min(dx, dy);
     }
 
-    std::vector<ZcyPathPlanner::ZcyPathNode> ZcyPathPlanner::getReachable(int x, int y)
+    std::vector<GridPathPlanner::Node> GridPathPlanner::getReachable(int x, int y)
     {
-        std::vector<ZcyPathNode> reachable;
+        std::vector<Node> reachable;
         for(int i = 0; i < 8; i++)
         {
             int nx = x + dx[i];
@@ -58,16 +58,16 @@ namespace TankTrouble
         return reachable;
     }
 
-    void ZcyPathPlanner::addToOpenList(std::unique_ptr<ZcyPathNode>&& node)
+    void GridPathPlanner::addToOpenList(std::unique_ptr<Node>&& node)
     {
         entryList.push(std::make_pair(node->F, node->id));
         openSet.insert(node->id);
         nodes[node->id] = std::move(node);
     }
 
-    int ZcyPathPlanner::getRoute(int sx, int sy, int ex, int ey)
+    int GridPathPlanner::getRoute(int sx, int sy, int ex, int ey)
     {
-        auto start = std::make_unique<ZcyPathNode>(sx, sy, getGridId(sx, sy));
+        auto start = std::make_unique<Node>(sx, sy, getGridId(sx, sy));
         addToOpenList(std::move(start));
         int endId = getGridId(ex, ey);
         while(!openSet.empty())
@@ -77,17 +77,17 @@ namespace TankTrouble
             entryList.pop();
             // Improved nodes leave obsolete priorities in the heap. Skip them.
             if (openSet.find(smallestF.second) == openSet.end()) continue;
-            ZcyPathNode* cur = nodes[smallestF.second].get();
+            Node* cur = nodes[smallestF.second].get();
             if (smallestF.first != cur->F) continue;
             openSet.erase(cur->id);
             closedSet.insert(cur->id);
             if(cur->id == endId) return endId;
-            std::vector<ZcyPathNode> reachable = getReachable(cur->x, cur->y);
-            for(const ZcyPathNode& n : reachable)
+            std::vector<Node> reachable = getReachable(cur->x, cur->y);
+            for(const Node& n : reachable)
             {
                 if(openSet.find(n.id) == openSet.end())
                 {
-                    auto next = std::make_unique<ZcyPathNode>(n);
+                    auto next = std::make_unique<Node>(n);
                     next->parentId = cur->id;
                     next->G = calcG(cur, next.get());
                     next->H = calcH(next.get(), ex, ey);
@@ -96,7 +96,7 @@ namespace TankTrouble
                 }
                 else
                 {
-                    ZcyPathNode* next = nodes[n.id].get();
+                    Node* next = nodes[n.id].get();
                     int testG = calcG(cur, next);
                     if(testG < next->G)
                     {

@@ -1,4 +1,4 @@
-#include "ZcyBot.h"
+#include "TankAgent.h"
 #include <algorithm>
 #include <cmath>
 
@@ -11,11 +11,11 @@ double steerTo(double angle,double target) { return std::clamp(difference(angle,
 Vec times(Vec v,double scale) { return Vec(v.x()*scale,v.y()*scale); }
 }
 
-Action ZcyBot::readDuelPattern(const Observation& obs,Action original) {
+Action TankAgent::readDuelPattern(const Observation& obs,Action original) {
     const int slot=(obs.frame+2)%3;
     if (obs.frame<1 || historyFrames[slot]!=obs.frame-1) return original;
-    const Vec oldFoe=enemyHistory[slot], oldMine=zcyPose.pos-ownVelocity;
-    const Vec line=enemyPos-zcyPose.pos;
+    const Vec oldFoe=enemyHistory[slot], oldMine=agentPose.pos-ownVelocity;
+    const Vec line=enemyPos-agentPose.pos;
     const double gap=line.norm(), view=heading(line);
     const int ready=std::max(1,int(std::lround(obs.reload*10.0)));
     const int age=std::min(30,obs.frame-enemyShotFrame);
@@ -23,11 +23,11 @@ Action ZcyBot::readDuelPattern(const Observation& obs,Action original) {
     auto at=[&](int t)->DuelFrame& {return duelFrames[t%duelFrames.size()];};
     DuelFrame& now=at(obs.frame);
     now={obs.frame,age,ready,gap,difference(obs.enemyHeading,view+180.0),
-        difference(zcyPose.angle,view),drive,difference(obs.enemyHeading,heading(oldMine-oldFoe)),
+        difference(agentPose.angle,view),drive,difference(obs.enemyHeading,heading(oldMine-oldFoe)),
         enemyShotFrame==obs.frame};
     if (gap<0.85 || gap>5.3 || obs.frame-lastClearLine>1 || obs.frame-lastCloseHit>50 ||
         age>22 || obs.selfHp>obs.enemyHp+6.0) return original;
-    const Pose initial=advance(zcyPose,original.forward,original.turn);
+    const Pose initial=advance(agentPose,original.forward,original.turn);
     if (ready==1 && original.fire && clearShot(initial.pos,unit(initial.angle),enemyPos,1,0.31)) return original;
 
     const int due = std::max(1, 15 - age);
@@ -86,7 +86,7 @@ Action ZcyBot::readDuelPattern(const Observation& obs,Action original) {
     };
     auto rollout = [&](const Example& ex, double wing, int style, Action first, bool base, bool& canFire) {
         Route path;
-        path.us[0]=zcyPose; path.foe[0]={enemyPos,obs.enemyHeading};
+        path.us[0]=agentPose; path.foe[0]={enemyPos,obs.enemyHeading};
         double movementCost=0.0;
         for (int k=1;k<=horizon;++k) {
             const Pose a=path.us[k-1], b=path.foe[k-1];
@@ -134,11 +134,11 @@ Action ZcyBot::readDuelPattern(const Observation& obs,Action original) {
     const int earliest = std::min(matches[0].fire, matches[1].fire);
     const int flight = std::clamp(int(std::ceil((gap - 0.5 - 0.42) / 1.2)), 1, 4);
     for (double wing:{-110.0,-65.0,0.0,65.0,110.0}) for (int style=0;style<4;++style) {
-        Action candidate = driveAndTurn(zcyPose, enemyPos, 1, earliest, wing, style);
+        Action candidate = driveAndTurn(agentPose, enemyPos, 1, earliest, wing, style);
         consider(wing, style, candidate);
         if (ready != 1 || wing != 0.0) continue;
-        const Pose next = advance(zcyPose, candidate.forward, candidate.turn);
-        const double aim = steerTo(zcyPose.angle, heading(forecast[flight - 1] - next.pos));
+        const Pose next = advance(agentPose, candidate.forward, candidate.turn);
+        const double aim = steerTo(agentPose.angle, heading(forecast[flight - 1] - next.pos));
         if (std::abs(aim - candidate.turn) < 1e-6) continue;
         candidate.turn = aim;
         consider(wing, style, candidate);

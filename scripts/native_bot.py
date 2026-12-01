@@ -10,13 +10,15 @@ from seedcup import Bot
 
 
 class NativeBot(Bot):
+    binary_env = "SEEDCUP_NATIVE_BIN"
+
     def __init__(self) -> None:
         self.process: subprocess.Popen[str] | None = None
 
     def on_match_start(self, info: dict) -> None:
-        binary = os.environ.get("SEEDCUP_NATIVE_BIN")
+        binary = os.environ.get(self.binary_env)
         if not binary:
-            raise RuntimeError("Set SEEDCUP_NATIVE_BIN to the compiled native bot path.")
+            raise RuntimeError(f"Set {self.binary_env} to the compiled native bot path.")
         self.process = subprocess.Popen(
             [binary],
             stdin=subprocess.PIPE,
@@ -70,3 +72,11 @@ class NativeBot(Bot):
             raise RuntimeError("Native bot process is not running.")
         self.process.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
         self.process.stdin.flush()
+
+
+class NativeBotV1(NativeBot):
+    binary_env = "SEEDCUP_NATIVE_BIN_V1"
+
+
+class NativeBotV2(NativeBot):
+    binary_env = "SEEDCUP_NATIVE_BIN_V2"
