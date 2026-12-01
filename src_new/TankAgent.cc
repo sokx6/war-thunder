@@ -26,6 +26,14 @@ namespace TankTrouble { constexpr std::array<double, 7> TankAgent::leadFactors; 
 #ifndef PVP_PREDICTION_PERCENT
 #define PVP_PREDICTION_PERCENT 25
 #endif
+#ifndef PVP_EQUAL_EXPERIMENT
+// 0: v8 baseline, 1: pause pursuit after losing the lead, 2: early defense.
+#define PVP_EQUAL_EXPERIMENT 2
+#endif
+#ifndef PVP_DODGE_UPDATE
+// 1: robust opening defense, 2: lower prediction cost with a large HP lead.
+#define PVP_DODGE_UPDATE 3
+#endif
 static_assert(PVP_PREDICTION_PERCENT>=0 && PVP_PREDICTION_PERCENT<=100,
               "Prediction weight must be a percentage");
 
@@ -462,6 +470,12 @@ double TankAgent::dodgeAim(const Observation& obs, const Vec& motion,
 
 
 double TankAgent::predictionRiskScale(const Observation& obs) const {
+#if PVP_DODGE_UPDATE & 2
+    const double lead=obs.selfHp-obs.enemyHp;
+    if (lead>=40.0) return 0.05;
+    if (lead>=30.0) return 0.10;
+    if (lead>=20.0) return 0.15;
+#endif
     return obs.selfHp-obs.enemyHp>=20.0 ? PVP_PREDICTION_PERCENT/100.0 : 1.0;
 }
 
@@ -890,7 +904,9 @@ Action TankAgent::guardShot(const Observation& obs, Vec velocity, Action planned
     const int due=std::max(0,14-(obs.frame-enemyShotFrame));
     const double enemyAngle=std::abs(std::remainder(bearing(agentPose.pos-enemyPos)-obs.enemyHeading,360.0));
     const bool closeDefense=gap<4.8 && due<=1 && enemyAngle<62;
-    if ((!closeTrade && !closeDefense && (rangedContact<0 || lateralRuns<7)) || gap>7.0 || gap<0.1) return planned;
+    const bool openingDefense=(PVP_DODGE_UPDATE & 1) && obs.selfHp-obs.enemyHp<20.0 &&
+        gap<6.5 && due<=1 && enemyAngle<50;
+    if ((!closeTrade && !closeDefense && !openingDefense && (rangedContact<0 || lateralRuns<7)) || gap>7.0 || gap<0.1) return planned;
     const bool forecastShot=due<=1 && enemyAngle<62 && gap<6.0 &&
         !(closeTrade && obs.enemyHp<=10.0 && planned.fire);
     bool incoming=false;
@@ -909,12 +925,12 @@ Action TankAgent::guardShot(const Observation& obs, Vec velocity, Action planned
         const Vec next=foe[k-1]+velocity;
         if (free(next,agentPose.pos)) foe[k]=next; else foe[k]=foe[k-1];
     }
-    auto leadPath=[&](int fire,Vec position,Vec previous) {
+    auto leadPath=[&](int fire,Vec position,Vec previous,double factor=1.0) {
         const Vec source=foe[fire+1], direct=position-source;
         const double distance=std::max(0.01,direct.norm());
         const double ticks=closeTrade ? 0.37*distance :
             std::clamp(1.08*(distance-MUZZLE)/(1.2-previous*(direct/distance)),1.0,8.0);
-        const Vec aim(position.x()+ticks*previous.x(),position.y()+ticks*previous.y());
+        const Vec aim(position.x()+factor*ticks*previous.x(),position.y()+factor*ticks*previous.y());
         const double angle=bearing(aim-source);
         if (std::abs(std::remainder(angle-obs.enemyHeading,360.0))>TURN_STEP*(fire+1)+9.0)
             return Path{source,Vec(),{}};
@@ -922,6 +938,10 @@ Action TankAgent::guardShot(const Observation& obs, Vec velocity, Action planned
         return trace({muzzle,ray,40},horizon-fire);
     };
     const Path now=forecastShot && due==0 ? leadPath(0,agentPose.pos,ownVelocity) : Path{Vec(),Vec(),{}};
+#if PVP_DODGE_UPDATE & 1
+    const Path directNow=forecastShot && due==0 ? leadPath(0,agentPose.pos,ownVelocity,0.0) : Path{Vec(),Vec(),{}};
+    const Path partialNow=forecastShot && due==0 ? leadPath(0,agentPose.pos,ownVelocity,0.5) : Path{Vec(),Vec(),{}};
+#endif
     auto clearance=[&](const Path& shell,const std::array<Pose,horizon+1>& path,int fire,double margin) {
         const auto end=std::min(shell.samples.size(),size_t((horizon-fire)*SUBSTEPS));
         for (size_t j=0;j<end;++j)
@@ -933,12 +953,20 @@ Action TankAgent::guardShot(const Observation& obs, Vec velocity, Action planned
         track[0]=agentPose;
         track[1]=advance(agentPose,first.forward,first.turn);
         const Path next=forecastShot ? leadPath(1,track[1].pos,track[1].pos-agentPose.pos) : Path{Vec(),Vec(),{}};
+#if PVP_DODGE_UPDATE & 1
+        const Path directNext=forecastShot ? leadPath(1,track[1].pos,track[1].pos-agentPose.pos,0.0) : Path{Vec(),Vec(),{}};
+        const Path partialNext=forecastShot ? leadPath(1,track[1].pos,track[1].pos-agentPose.pos,0.5) : Path{Vec(),Vec(),{}};
+#endif
         double best=0;
         for (double drive:{-1.0,0.0,1.0}) for (double turn:{-1.0,0.0,1.0}) {
             for (int k=2;k<=horizon;++k) track[k]=advance(track[k-1],drive,turn);
             double real=0.58;
             for (const Path& shell:paths) real=clearance(shell,track,0,real);
-            const double current=clearance(now,track,0,0.62), upcoming=clearance(next,track,1,0.62);
+            double current=clearance(now,track,0,0.62), upcoming=clearance(next,track,1,0.62);
+#if PVP_DODGE_UPDATE & 1
+            current=std::min({current,clearance(directNow,track,0,0.62),clearance(partialNow,track,0,0.62)});
+            upcoming=std::min({upcoming,clearance(directNext,track,1,0.62),clearance(partialNext,track,1,0.62)});
+#endif
             const double escape=std::min(1.0,(track[2].pos-foe[2]).norm()/3.0);
             const double score=2.0*real/0.58+predictionRiskScale(obs)*(0.72*current+0.28*upcoming)/0.62+0.05*escape;
             best=std::max(best,score);
@@ -952,6 +980,10 @@ Action TankAgent::guardShot(const Observation& obs, Vec velocity, Action planned
     Action selected=planned;
     for (double drive:{-1.0,0.0,1.0}) for (double turn:{planned.turn,aim,-1.0,-0.5,0.0,0.5,1.0}) {
         const Pose next=advance(agentPose,drive,turn);
+#if PVP_DODGE_UPDATE & 1
+        const double boundary=std::max(obs.zoneRadius-0.1,(agentPose.pos-obs.zone).norm());
+        if ((next.pos-obs.zone).norm()>boundary+1e-6) continue;
+#endif
         const Vec ray=unit(next.angle),start(next.pos.x()+MUZZLE*ray.x(),next.pos.y()+MUZZLE*ray.y());
         const Path shot=rayPath({start,ray,40},horizon+1);
         const bool fire=obs.reload<=0.1 && (onPath(shot,foe[2]) || onPath(shot,enemyPos));
@@ -1776,7 +1808,14 @@ Action TankAgent::decide(const Observation& obs) {
     move = evadePredictedRelease(obs, useReloadAdvantage(obs, move));
     move = aimFromShotHistory(obs, planOpeningExchange(obs, move));
     move=exploitOpportunity(obs,move);
-    return escapeVisibleShells(obs, finishContactShot(obs, move));
+    move=finishContactShot(obs,move);
+#if PVP_DODGE_UPDATE & 1
+    // Recheck after aim/pursuit layers so they cannot silently overwrite the
+    // opening dodge. No previous shot or received damage is needed here.
+    if (obs.selfHp-obs.enemyHp<20.0 && gap<6.5)
+        move=guardShot(obs,recentEnemyMotion,move);
+#endif
+    return escapeVisibleShells(obs,move);
 }
 
 Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
@@ -1785,6 +1824,13 @@ Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
     if (lead>=PVP_COMMIT_HP) committedAttack=true;
     const int enemyDue=enemyShotFrame>=0 ? std::max(0,14-(obs.frame-enemyShotFrame)) : 0;
     bool attacking=committedAttack || lead>=10.0;
+#if PVP_EQUAL_EXPERIMENT == 1
+    // Retain commitment across equalizing hits, but stop forcing a pursuit
+    // once a full hit behind. Resume after recovering to equal health.
+    if (lead<=-9.0) attackPaused=true;
+    else if (lead>=0.0) attackPaused=false;
+    if (attackPaused) attacking=false;
+#endif
     double exchangeLead=lead;
     bool badExchange=false;
 #if PVP_FEATURES & 1
@@ -2238,22 +2284,30 @@ Action TankAgent::evadePredictedRelease(const Observation& obs, Action baseline)
     const int due = std::max(1, 15 - age);
     const int ready = std::max(1, int(std::lround(obs.reload * 10)));
     const bool recentThreat = obs.frame - lastCloseHit <= 45;
+    bool proactive=false;
+#if PVP_EQUAL_EXPERIMENT == 2
+    const double hostileAngle=std::abs(std::remainder(
+        bearing(agentPose.pos-enemyPos)-obs.enemyHeading,360.0));
+    proactive=enemyShotFrame>=0 && obs.selfHp<=obs.enemyHp+0.1 &&
+        obs.enemyHp-obs.selfHp<=20.0 && hostileAngle<=TURN_STEP*(due+1)+8.0;
+#endif
     if (range < 1.15 || range > 4.65 || age < 9 || age > 20 ||
-        obs.frame - lastClearLine > 2 || (!advBoss && !recentThreat) ||
+        obs.frame - lastClearLine > 2 || (!proactive && !advBoss && !recentThreat) ||
         obs.selfHp > obs.enemyHp + 5.0) return baseline;
 
     double leadSum = 0.0;
     double leadWeight = 0.0;
     int hits = 0;
     for (const auto& shot : enemyExamples) {
-        if (!shot.hit || obs.frame - shot.frame > 80) continue;
-        ++hits;
+        if (shot.frame<0 || obs.frame-shot.frame>80 || (!shot.hit && !proactive)) continue;
+        if (shot.hit) ++hits;
         const double displacement = shot.lateral * std::max(1.0, (shot.range - MUZZLE) / (SUBSTEPS * SHELL_STEP));
         if (std::abs(displacement) < 0.10) continue;
-        leadSum += std::clamp(shot.offset / displacement, -0.4, 1.8);
-        ++leadWeight;
+        const double weight=shot.hit ? 1.0 : 0.35;
+        leadSum += weight*std::clamp(shot.offset / displacement, -0.4, 1.8);
+        leadWeight+=weight;
     }
-    if (hits < 2) return baseline;
+    if (hits < 2 && !proactive) return baseline;
     const double measuredLead = leadWeight > 0.0 ? leadSum / leadWeight : 0.6;
     const Pose original = advance(agentPose, baseline.forward, baseline.turn);
     if (ready == 1 && baseline.fire &&
@@ -2269,7 +2323,7 @@ Action TankAgent::evadePredictedRelease(const Observation& obs, Action baseline)
         const Vec direct = prior - projectedFoe.pos;
         const double flight = std::clamp((direct.norm() - MUZZLE) / (SUBSTEPS * SHELL_STEP), 1.0, 3.0);
         double worst = 0.0;
-        for (double lead : {0.0, measuredLead}) {
+        for (double lead : {0.0, measuredLead, proactive && leadWeight<1.0 ? 1.0 : measuredLead}) {
             const Vec aim = prior + Vec(flight * lead * velocity.x(), flight * lead * velocity.y());
             const double turn = turnToward(foe.angle, bearing(aim - projectedFoe.pos));
             const Pose shooter = advance(foe, observedDrive, turn, prior);

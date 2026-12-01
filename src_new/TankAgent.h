@@ -32,6 +32,7 @@ public:
 private:
     int enemyHealingUntil = -1, enemyIdleTicks = 0, repairUntil = -1;
     bool committedAttack = false;
+    bool attackPaused = false;
     double predictionRiskScale(const Observation& obs) const;
     Action exploitOpportunity(const Observation& obs, Action move);
     static constexpr int TURN_STEP = 18;
