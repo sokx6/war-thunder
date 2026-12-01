@@ -7,6 +7,21 @@ namespace TankTrouble { constexpr std::array<double, 7> TankAgent::leadFactors; 
 #include <cmath>
 #include <limits>
 
+// A: latch at +10 HP; B: attack temporarily at +10, latch at +20.
+#ifndef PVP_COMMIT_HP
+#define PVP_COMMIT_HP 20
+#endif
+#ifndef PVP_FEATURES
+// Experimental switches: 1 exchange clocks, 2 lateral approach, 4 reload sprint.
+// Paired-map evaluation selected reload sprint alone for this submission.
+#define PVP_FEATURES 4
+#endif
+#ifndef PVP_PREDICTION_PERCENT
+#define PVP_PREDICTION_PERCENT 25
+#endif
+static_assert(PVP_PREDICTION_PERCENT>=0 && PVP_PREDICTION_PERCENT<=100,
+              "Prediction weight must be a percentage");
+
 namespace TankTrouble {
 namespace {
 // SeedCup 2.6, distance units are map cells and time units are observation frames.
@@ -439,6 +454,10 @@ double TankAgent::dodgeAim(const Observation& obs, const Vec& motion,
 }
 
 
+double TankAgent::predictionRiskScale(const Observation& obs) const {
+    return obs.selfHp-obs.enemyHp>=20.0 ? PVP_PREDICTION_PERCENT/100.0 : 1.0;
+}
+
 Action TankAgent::evadeBeforeShot(const Observation& obs, const Vec& direction, const Vec& sideways,
                                    Action planned) const {
     double bestScore = -std::numeric_limits<double>::infinity();
@@ -483,9 +502,9 @@ Action TankAgent::evadeBeforeShot(const Observation& obs, const Vec& direction, 
                 double lateral = delta * sideways;
                 const bool canFire = planned.fire && turn == planned.turn;
                 double score = std::abs(lateral) - 0.65 * (delta * direction)
-                             + 0.8 * std::abs((track[1] - track[0]) * sideways) - 7 * risk
+                             + 0.8 * std::abs((track[1] - track[0]) * sideways) - 7 * predictionRiskScale(obs) * risk
                              - 3.0 * std::max(0.0, (pose.pos - obs.zone).norm() - obs.zoneRadius + 0.85)
-                             + 0.03 * orbitSign * lateral + (canFire ? 0.18 : 0.0)
+                             + 0.03 * orbitSign * lateral + (canFire ? 0.18+0.8*(1-predictionRiskScale(obs)) : 0.0)
                              - 0.5 * std::max(0.0, 2.75 - closeGap);
                 if (score > bestScore) {
                     bestScore = score;
@@ -914,13 +933,13 @@ Action TankAgent::guardShot(const Observation& obs, Vec velocity, Action planned
             for (const Path& shell:paths) real=clearance(shell,track,0,real);
             const double current=clearance(now,track,0,0.62), upcoming=clearance(next,track,1,0.62);
             const double escape=std::min(1.0,(track[2].pos-foe[2]).norm()/3.0);
-            const double score=2.0*real/0.58+(0.72*current+0.28*upcoming)/0.62+0.05*escape;
+            const double score=2.0*real/0.58+predictionRiskScale(obs)*(0.72*current+0.28*upcoming)/0.62+0.05*escape;
             best=std::max(best,score);
         }
         return best;
     };
     const double initial=quality(planned);
-    if (initial>=3.02) return planned;
+    if (initial>=2.02+predictionRiskScale(obs)) return planned;
     const double aim=turnToward(agentPose.angle,bearing(foe[2]-agentPose.pos));
     double best=initial;
     Action selected=planned;
@@ -931,7 +950,8 @@ Action TankAgent::guardShot(const Observation& obs, Vec velocity, Action planned
         const bool fire=obs.reload<=0.1 && (onPath(shot,foe[2]) || onPath(shot,enemyPos));
         const Action candidate{drive,turn,fire};
         const double score=quality(candidate)-0.04*std::abs(turn-planned.turn)
-            -0.035*std::abs(drive-planned.forward)-0.16*(planned.fire&&!fire);
+            -0.035*std::abs(drive-planned.forward)
+            -(0.16+0.8*(1-predictionRiskScale(obs)))*(planned.fire&&!fire);
         if (score>best+0.001) {best=score; selected=candidate;}
     }
     return best>initial+0.08 ? selected : planned;
@@ -1174,6 +1194,7 @@ Action TankAgent::skirmish(const Observation& obs, Vec velocity) {
                             if (t==fireAt && aimed) value+=5.0-0.38*t;
                             if (t==0) {
                                 first={speed,turn,fireAt==0 && aimed};
+                                if (first.fire) value += 4.0*(1-predictionRiskScale(obs));
                                 if (first.fire) value += due==0 && enemyAngle<32 && range<4.5 && obs.enemyHp>10
                                     ? 2.0 : (enemyAngle<32 || since<=3 || range<3.3 ? 10.0 : 4.0);
                             }
@@ -1209,7 +1230,7 @@ Action TankAgent::skirmish(const Observation& obs, Vec velocity) {
                         const double weight=1.0/(1.0+0.40*(fire-due));
                         risk=std::max(risk,weight*std::clamp((0.68-miss)/0.32,0.0,1.0));
                     }
-                    value-=31.0*risk;
+                    value-=31.0*predictionRiskScale(obs)*risk;
                     if (value>best) {
                         best=value;
                         selected=first;
@@ -1322,7 +1343,7 @@ Action TankAgent::rangedDuel(const Observation& obs, Vec velocity, double prefer
                     const double start=MUZZLE+1.2*(k-enemyReady-1)+SHELL_STEP, along=diff*ray;
                     nearest=std::min(nearest,std::hypot(diff.cross(ray),along-std::clamp(along,start,start+1.0)));
                 }
-                risk += 2.0*std::max(0.0,0.65-nearest);
+                risk += 2.0*predictionRiskScale(obs)*std::max(0.0,0.65-nearest);
             }
             const Pose& next=track[1];
             const Vec ray=unit(next.angle);
@@ -1420,7 +1441,7 @@ Action TankAgent::dodgeReload(const Observation& obs, Action planned, int reload
                         const double along = delta*ray;
                         miss = std::min(miss, std::hypot(delta.cross(ray), along-std::clamp(along,begin,begin+1.0)));
                     }
-                    cost += (fire==enemyReady ? 13.0 : 5.0) * std::clamp((0.62-miss)/0.38,0.0,1.0);
+                    cost += predictionRiskScale(obs)*(fire==enemyReady ? 13.0 : 5.0) * std::clamp((0.62-miss)/0.38,0.0,1.0);
                 }
                 double value = -cost;
                 if (firstSpeed==planned.forward && std::abs(firstTurn-planned.turn)<0.1) value += 0.2;
@@ -1535,7 +1556,7 @@ Action TankAgent::fightClose(const Observation& obs, Vec velocity, Action planne
             const int consistentHits = int(miss < 0.30) + int(stationaryMiss < 0.30) + int(linearMiss < 0.30);
             const bool fire = reload == 0 && hit && (!saveShot || consistentHits >= 2);
             const double error = std::abs(std::remainder(bearing(future - pose.pos) - pose.angle, 360.0));
-            double value = (fire ? 6.0 : 0.0) - 1.4 * miss - 0.035 * error;
+            double value = (fire ? 6.0+3.0*(1-predictionRiskScale(obs)) : 0.0) - 1.4 * miss - 0.035 * error;
             // A close pass is valuable while our gun can score a hit. Leave room
             // for lateral movement by the time the other tank can shoot back.
             const bool firstShot = untilEnemy > reload + 3 || obs.enemyHp <= 10.0;
@@ -1753,7 +1774,28 @@ Action TankAgent::decide(const Observation& obs) {
 
 Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
     const double gap=(enemyPos-agentPose.pos).norm();
+    const double lead=obs.selfHp-obs.enemyHp;
+    if (lead>=PVP_COMMIT_HP) committedAttack=true;
     const int enemyDue=enemyShotFrame>=0 ? std::max(0,14-(obs.frame-enemyShotFrame)) : 0;
+    bool attacking=committedAttack || lead>=10.0;
+    double exchangeLead=lead;
+    bool badExchange=false;
+#if PVP_FEATURES & 1
+    const int hitsToKillEnemy=std::max(1,int(std::ceil(obs.enemyHp/10.0)));
+    const int hitsToKillUs=std::max(1,int(std::ceil(obs.selfHp/10.0)));
+    const int ready=std::max(0,int(std::lround(obs.reload*10.0))-1);
+    const int finishUs=ready+15*(hitsToKillEnemy-1);
+    const int finishEnemy=enemyDue+15*(hitsToKillUs-1);
+    // Only use a cooldown advantage observed from a recent enemy shot. These
+    // are exchange clocks assuming hits, not a guarantee that we can win a trade.
+    const bool favorable=enemyShotFrame>=0 && gap<=6.0 && lastClearLine==obs.frame &&
+        hitsToKillUs>=hitsToKillEnemy && finishUs+3<finishEnemy;
+    attacking=attacking || favorable;
+    if (favorable) exchangeLead=std::max(exchangeLead,10.0*(finishEnemy-finishUs)/15.0);
+    // A latched attack is an intent to fight, not permission to donate our
+    // last one or two hits while the enemy can finish first.
+    badExchange=hitsToKillUs<=2 && finishEnemy+3<finishUs && enemyDue<=3;
+#endif
     const bool healing=obs.frame<=enemyHealingUntil ||
         (enemyIdleTicks>=45 && obs.enemyHp<99.0 && obs.frame-enemyShotFrame>=45);
 
@@ -1776,21 +1818,25 @@ Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
             if (!covered) break;
         }
     }
-    if (!covered || healing || obs.selfHp>=99.8) repairUntil=-1;
-    if (covered && !healing && obs.selfHp<=80.0 &&
+    if (!covered || healing || attacking || obs.selfHp>=99.8) repairUntil=-1;
+    if (covered && !healing && !attacking && obs.selfHp<=80.0 &&
         obs.selfHp<=obs.enemyHp && repairUntil<obs.frame)
         repairUntil=obs.frame+horizon;
     if (covered && obs.frame<=repairUntil) return {0,0,false};
 
-#ifndef PVP_LEAD_HP
-#define PVP_LEAD_HP 10
-#endif
-    const bool ahead=obs.selfHp-obs.enemyHp>=PVP_LEAD_HP;
     const bool reloadWindow=enemyDue>=7 && obs.reload*10+3<enemyDue;
-    if ((!healing && !ahead && !reloadWindow) || gap<2.0 || gap>12.0 || headingForZone)
+    if ((!healing && !attacking && !reloadWindow) || gap<2.0 || gap>12.0 || headingForZone)
         return move;
+    if (badExchange && !healing) return move;
     // An already airborne shell remains dangerous throughout the enemy reload.
-    const double desired=enemyDue>=7 ? 2.5 : (ahead ? 3.1 : 3.8);
+    // Keep the attack state after an equalizing hit, but scale the exchange risk
+    // with the CURRENT lead, rather than assuming the original advantage remains.
+    const double advantage=std::clamp(exchangeLead,0.0,50.0);
+    const double extraLead=std::max(0.0,advantage-10.0);
+    const double desired=attacking ? std::clamp(3.1-0.020*extraLead,2.3,3.1) :
+        (enemyDue>=7 ? 2.5 : 3.8);
+    // Inside dogfight range keep the existing circling/dodge plan. A zero-drive
+    // pursuit override would park our hull in front of a loaded opponent.
     if (gap<=desired) return move;
     if (lastClearLine!=obs.frame) {
         if (!healing) return move;
@@ -1804,22 +1850,45 @@ Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
         return chase;
     }
     const int flight=std::clamp(int(std::ceil((gap-MUZZLE)/1.2)),1,4);
-    const Vec target=healing ? enemyPos : forecast[flight-1];
-    const double turn=turnToward(agentPose.angle,bearing(target-agentPose.pos));
-    Action attack{1.0,turn,false};
+    const Vec target=healing || gap>=10.0 ? enemyPos : forecast[flight-1];
+    double turn=turnToward(agentPose.angle,bearing(target-agentPose.pos));
+#if PVP_FEATURES & 2
+    // Use the reload to move off the hostile barrel, while keeping enough
+    // rotation time to aim again when our gun is ready.
+    if (attacking && enemyDue>=4 && obs.reload>0.3 && gap>3.0 && gap<7.0) {
+        double best=-std::numeric_limits<double>::infinity();
+        const double spare=std::min(38.0,TURN_STEP*std::max(0.0,obs.reload*10.0-3.0));
+        for (double offset : {-spare,0.0,spare}) {
+            const double steering=turnToward(agentPose.angle,bearing(target-agentPose.pos)+offset);
+            const Pose trial=advance(agentPose,1.0,steering);
+            if (!checkFeasible(1,trial,0.035) || (trial.pos-obs.zone).norm()>obs.zoneRadius-0.65) continue;
+            const double enemyError=std::abs(std::remainder(bearing(trial.pos-enemyPos)-obs.enemyHeading,360.0));
+            const double score=4.0*(gap-(trial.pos-enemyPos).norm())+0.025*enemyError;
+            if (score>best) {best=score; turn=steering;}
+        }
+    }
+#endif
+#if PVP_FEATURES & 4
+    // Stop overriding the established dodge plan before the enemy can reload.
+    // Existing airborne projectiles are still checked independently below.
+    if (!healing && attacking && enemyDue<=3 && obs.reload>0.3) return move;
+#endif
+    const double drive=1.0;
+    Action attack{drive,turn,false};
     Pose next=agentPose;
     for (int k=1;k<=6;++k) {
-        next=advance(next,1.0,k==1 ? turn : turnToward(next.angle,bearing(target-next.pos)));
+        next=advance(next,drive,k==1 ? turn : turnToward(next.angle,bearing(target-next.pos)));
         if (!checkFeasible(k,next,0.035) || (next.pos-obs.zone).norm()>obs.zoneRadius-0.65)
             return move;
         const Vec opponent=enemyPos+Vec(recentEnemyMotion.x()*k,recentEnemyMotion.y()*k);
         // Reserve separation for its next shot, including an opponent rushing us.
-        if (k>=enemyDue-2 && (next.pos-opponent).norm()<2.7) return move;
+        const double safetyGap=attacking ? std::max(2.1,2.7-0.015*extraLead) : 2.7;
+        if (k>=enemyDue-2 && (next.pos-opponent).norm()<safetyGap) return move;
     }
     const Pose shot=advance(agentPose,attack.forward,attack.turn);
     attack.fire=obs.reload<=0.1 && clearShot(shot.pos,unit(shot.angle),target,flight+2,HIT_RADIUS-0.02);
     if (move.fire && !attack.fire) return move;
-    if ((shot.pos-enemyPos).norm()>=gap-0.025) return move;
+    if (drive>0.1 && (shot.pos-enemyPos).norm()>=gap-0.025) return move;
     return attack;
 }
 
@@ -2262,7 +2331,7 @@ Action TankAgent::evadePredictedRelease(const Observation& obs, Action baseline)
                 foe = other;
             }
             const double gap = (self.pos - foe.pos).norm();
-            result.value += 0.5 * (1.55 * opportunity - 1.65 * risk - cost -
+            result.value += 0.5 * (1.55 * opportunity - 1.65 * predictionRiskScale(obs) * risk - cost -
                 0.34 * std::max(0.0, gap - std::clamp(range, 2.30, 3.20)));
             result.risk = std::max(result.risk, risk);
         }
