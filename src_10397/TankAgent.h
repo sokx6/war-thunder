@@ -21,6 +21,7 @@ struct Observation {
     int frame;
     std::vector<Shell> outgoing;
     double enemyHp, enemyHeading, selfHp; // Heading uses the same convention as self.angle.
+    double selfStill = 0.0;
 };
 
 class TankAgent {
@@ -29,6 +30,8 @@ public:
     Action decide(const Observation& obs);
 
 private:
+    int enemyHealingUntil = -1, enemyIdleTicks = 0, repairUntil = -1;
+    Action exploitOpportunity(const Observation& obs, Action move);
     static constexpr int TURN_STEP = 18;
     enum { MOVING_FORWARD=1, MOVING_BACKWARD=2, ROTATING_CW=4, ROTATING_CCW=8 };
     enum { LEFT_SIDE, RIGHT_SIDE };

@@ -930,8 +930,7 @@ Action TankAgent::guardShot(const Observation& obs, Vec velocity, Action planned
         const Path shot=rayPath({start,ray,40},horizon+1);
         const bool fire=obs.reload<=0.1 && (onPath(shot,foe[2]) || onPath(shot,enemyPos));
         const Action candidate{drive,turn,fire};
-        const double shotValue=fire ? 0.30 : 0.0;
-        const double score=quality(candidate)+shotValue-0.04*std::abs(turn-planned.turn)
+        const double score=quality(candidate)-0.04*std::abs(turn-planned.turn)
             -0.035*std::abs(drive-planned.forward)-0.16*(planned.fire&&!fire);
         if (score>best+0.001) {best=score; selected=candidate;}
     }
@@ -1707,6 +1706,14 @@ bool TankAgent::separateShots(const Observation& obs, Vec velocity, Action& acti
 }
 
 Action TankAgent::decide(const Observation& obs) {
+    const int elapsed=obs.frame-previousFrame;
+    if (previousFrame>=0 && elapsed>0 && elapsed<=3) {
+        const bool idle=(obs.enemy-enemyPos).norm()<0.015 &&
+            std::abs(std::remainder(obs.enemyHeading-previousEnemyHeading,360.0))<0.15;
+        enemyIdleTicks=idle ? enemyIdleTicks+elapsed : 0;
+        if (obs.enemyHp>previousEnemyHp+0.05) enemyHealingUntil=obs.frame+20;
+        if (!idle) enemyHealingUntil=-1;
+    } else enemyIdleTicks=0;
     updateAdvanced(obs);
     if (!obs.enemyAlive) return {};
     Action move = selectAction(obs);
@@ -1740,7 +1747,80 @@ Action TankAgent::decide(const Observation& obs) {
     move=readDuelPattern(obs,takeContactShot(obs,useObservedAim(obs,anticipateReaction(obs,move))));
     move = evadePredictedRelease(obs, useReloadAdvantage(obs, move));
     move = aimFromShotHistory(obs, planOpeningExchange(obs, move));
+    move=exploitOpportunity(obs,move);
     return escapeVisibleShells(obs, finishContactShot(obs, move));
+}
+
+Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
+    const double gap=(enemyPos-agentPose.pos).norm();
+    const int enemyDue=enemyShotFrame>=0 ? std::max(0,14-(obs.frame-enemyShotFrame)) : 0;
+    const bool healing=obs.frame<=enemyHealingUntil ||
+        (enemyIdleTicks>=45 && obs.enemyHp<99.0 && obs.frame-enemyShotFrame>=45);
+
+    // Rest only behind cover which remains closed after a short enemy approach.
+    // Actual HP increases reveal enemy repair; its still/repair fields are private.
+    const int wait=std::max(0,50-int(obs.selfStill*10));
+    const int horizon=wait+50;
+    const double futureRadius=std::max(3.0,obs.zoneRadius-
+        (std::clamp(obs.frame+horizon,400,750)-std::clamp(obs.frame,400,750))*17.0/350.0);
+    bool covered=gap>5.0 && lastClearLine!=obs.frame && paths.empty() &&
+        (agentPose.pos-obs.zone).norm()<futureRadius-0.8;
+    if (covered) {
+        for (double turn : {-1.0,0.0,1.0}) {
+            Pose foe{enemyPos,obs.enemyHeading};
+            for (int tick=0; tick<12; ++tick) {
+                Vec opening;
+                if (edgeAim(foe.pos,agentPose.pos,opening)) {covered=false;break;}
+                foe=advance(foe,1.0,turn,agentPose.pos);
+            }
+            if (!covered) break;
+        }
+    }
+    if (!covered || healing || obs.selfHp>=99.8) repairUntil=-1;
+    if (covered && !healing && obs.selfHp<=80.0 &&
+        obs.selfHp<=obs.enemyHp && repairUntil<obs.frame)
+        repairUntil=obs.frame+horizon;
+    if (covered && obs.frame<=repairUntil) return {0,0,false};
+
+#ifndef PVP_LEAD_HP
+#define PVP_LEAD_HP 10
+#endif
+    const bool ahead=obs.selfHp-obs.enemyHp>=PVP_LEAD_HP;
+    const bool reloadWindow=enemyDue>=7 && obs.reload*10+3<enemyDue;
+    if ((!healing && !ahead && !reloadWindow) || gap<2.0 || gap>12.0 || headingForZone)
+        return move;
+    // An already airborne shell remains dangerous throughout the enemy reload.
+    const double desired=enemyDue>=7 ? 2.5 : (ahead ? 3.1 : 3.8);
+    if (gap<=desired) return move;
+    if (lastClearLine!=obs.frame) {
+        if (!healing) return move;
+        Action chase=approach(firingPosition(obs,desired));
+        Pose next=agentPose;
+        for (int k=1;k<=6;++k) {
+            next=advance(next,chase.forward,k==1 ? chase.turn : 0.0);
+            if (!checkFeasible(k,next,0.03) ||
+                (next.pos-obs.zone).norm()>obs.zoneRadius-0.65) return move;
+        }
+        return chase;
+    }
+    const int flight=std::clamp(int(std::ceil((gap-MUZZLE)/1.2)),1,4);
+    const Vec target=healing ? enemyPos : forecast[flight-1];
+    const double turn=turnToward(agentPose.angle,bearing(target-agentPose.pos));
+    Action attack{1.0,turn,false};
+    Pose next=agentPose;
+    for (int k=1;k<=6;++k) {
+        next=advance(next,1.0,k==1 ? turn : turnToward(next.angle,bearing(target-next.pos)));
+        if (!checkFeasible(k,next,0.035) || (next.pos-obs.zone).norm()>obs.zoneRadius-0.65)
+            return move;
+        const Vec opponent=enemyPos+Vec(recentEnemyMotion.x()*k,recentEnemyMotion.y()*k);
+        // Reserve separation for its next shot, including an opponent rushing us.
+        if (k>=enemyDue-2 && (next.pos-opponent).norm()<2.7) return move;
+    }
+    const Pose shot=advance(agentPose,attack.forward,attack.turn);
+    attack.fire=obs.reload<=0.1 && clearShot(shot.pos,unit(shot.angle),target,flight+2,HIT_RADIUS-0.02);
+    if (move.fire && !attack.fire) return move;
+    if ((shot.pos-enemyPos).norm()>=gap-0.025) return move;
+    return attack;
 }
 
 Action TankAgent::escapeVisibleShells(const Observation& obs, Action move) const {
@@ -2081,8 +2161,9 @@ Action TankAgent::evadePredictedRelease(const Observation& obs, Action baseline)
     const int age = obs.frame - enemyShotFrame;
     const int due = std::max(1, 15 - age);
     const int ready = std::max(1, int(std::lround(obs.reload * 10)));
+    const bool recentThreat = obs.frame - lastCloseHit <= 45;
     if (range < 1.15 || range > 4.65 || age < 9 || age > 20 ||
-        obs.frame - lastClearLine > 2 || obs.frame - lastCloseHit > 45 ||
+        obs.frame - lastClearLine > 2 || (!advBoss && !recentThreat) ||
         obs.selfHp > obs.enemyHp + 5.0) return baseline;
 
     double leadSum = 0.0;
@@ -3432,12 +3513,9 @@ Action TankAgent::planAction(const Observation& obs) {
         const bool seeTarget = stationaryFrames >= 3
             ? safeEdgeAim(agentPose.pos,enemyPos,opening)
             : edgeAim(agentPose.pos,enemyPos,opening);
-        const int noDamageFrames=obs.frame-std::max(rangedContact,lastDamageFrame);
-        const bool safeLead=obs.selfHp>=90.0 && obs.selfHp-obs.enemyHp>=10.0 && noDamageFrames>=65;
-        const bool stalemate=!advancedOpponent && obs.selfHp>=obs.enemyHp-10.0 &&
-                             missScore>=2 && noDamageFrames>=45;
-        if (mobile && (safeLead || stalemate) && distance > 3.4 && distance < 9.0 &&
-            obs.frame-lastClearLine >= 9) {
+        if (mobile && obs.selfHp >= 90.0 && obs.selfHp-obs.enemyHp >= 10.0 &&
+            distance > 3.4 && distance < 9.0 && obs.frame-lastClearLine >= 9 &&
+            obs.frame-std::max(rangedContact,lastDamageFrame) >= 65) {
             const Vec flank = firingPosition(obs,3.8,true);
             if ((flank-agentPose.pos).norm() > 0.45) {
                 const Action travel = approach(flank);

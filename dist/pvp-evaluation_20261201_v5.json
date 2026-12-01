@@ -1,0 +1,207 @@
+﻿{
+    "selected_lead_hp":  10,
+    "seed_batches":  [
+                         20261601,
+                         20261701
+                     ],
+    "maps_per_batch":  20,
+    "repair_check":  {
+                         "pressured_healing_enemy":  true,
+                         "healed_in_cover":  8.2,
+                         "resumed_combat_on_exposure":  true
+                     },
+    "runs":  {
+                 "lead10-v4":  {
+                                   "games":  40,
+                                   "wins":  30,
+                                   "draws":  0,
+                                   "losses":  10,
+                                   "mean_scores":  [
+                                                       131.98499999999999,
+                                                       70.5675
+                                                   ],
+                                   "mean_stats":  [
+                                                      {
+                                                          "shots":  31.55,
+                                                          "hits":  9.525,
+                                                          "damage":  95.235,
+                                                          "healed":  0.0,
+                                                          "zone_damage":  0.10500000000000001,
+                                                          "hp":  16.145
+                                                      },
+                                                      {
+                                                          "shots":  31.625,
+                                                          "hits":  8.375,
+                                                          "damage":  83.75,
+                                                          "healed":  0.0,
+                                                          "zone_damage":  0.045,
+                                                          "hp":  4.720000000000001
+                                                      }
+                                                  ],
+                                   "violations":  [
+                                                      0,
+                                                      0
+                                                  ]
+                               },
+                 "lead20-v4":  {
+                                   "games":  40,
+                                   "wins":  26,
+                                   "draws":  0,
+                                   "losses":  14,
+                                   "mean_scores":  [
+                                                       119.1025,
+                                                       84.36749999999999
+                                                   ],
+                                   "mean_stats":  [
+                                                      {
+                                                          "shots":  31.825,
+                                                          "hits":  9.225,
+                                                          "damage":  92.25,
+                                                          "healed":  0.0,
+                                                          "zone_damage":  0.075,
+                                                          "hp":  15.425
+                                                      },
+                                                      {
+                                                          "shots":  31.7,
+                                                          "hits":  8.45,
+                                                          "damage":  84.5,
+                                                          "healed":  0.0,
+                                                          "zone_damage":  0.10500000000000001,
+                                                          "hp":  7.6450000000000005
+                                                      }
+                                                  ],
+                                   "violations":  [
+                                                      0,
+                                                      0
+                                                  ]
+                               },
+                 "lead10-lead20":  {
+                                       "games":  40,
+                                       "wins":  20,
+                                       "draws":  1,
+                                       "losses":  19,
+                                       "mean_scores":  [
+                                                           103.17999999999999,
+                                                           102.67999999999999
+                                                       ],
+                                       "mean_stats":  [
+                                                          {
+                                                              "shots":  27.725,
+                                                              "hits":  9.1,
+                                                              "damage":  90.94,
+                                                              "healed":  0.75,
+                                                              "zone_damage":  0.12,
+                                                              "hp":  10.379999999999999
+                                                          },
+                                                          {
+                                                              "shots":  27.475,
+                                                              "hits":  9.025,
+                                                              "damage":  90.25,
+                                                              "healed":  1.0,
+                                                              "zone_damage":  0.12,
+                                                              "hp":  9.940000000000001
+                                                          }
+                                                      ],
+                                       "violations":  [
+                                                          0,
+                                                          0
+                                                      ]
+                                   },
+                 "lead10-v4-holdout":  {
+                                           "games":  40,
+                                           "wins":  26,
+                                           "draws":  0,
+                                           "losses":  14,
+                                           "mean_scores":  [
+                                                               115.55250000000001,
+                                                               83.7325
+                                                           ],
+                                           "mean_stats":  [
+                                                              {
+                                                                  "shots":  33.2,
+                                                                  "hits":  9.475,
+                                                                  "damage":  94.72,
+                                                                  "healed":  0.0,
+                                                                  "zone_damage":  0.0,
+                                                                  "hp":  13.0
+                                                              },
+                                                              {
+                                                                  "shots":  33.2,
+                                                                  "hits":  8.7,
+                                                                  "damage":  87.0,
+                                                                  "healed":  0.0,
+                                                                  "zone_damage":  0.18,
+                                                                  "hp":  5.1
+                                                              }
+                                                          ],
+                                           "violations":  [
+                                                              0,
+                                                              0
+                                                          ]
+                                       },
+                 "lead10-lead20-holdout":  {
+                                               "games":  40,
+                                               "wins":  17,
+                                               "draws":  0,
+                                               "losses":  23,
+                                               "mean_scores":  [
+                                                                   97.1575,
+                                                                   112.975
+                                                               ],
+                                               "mean_stats":  [
+                                                                  {
+                                                                      "shots":  27.775,
+                                                                      "hits":  8.95,
+                                                                      "damage":  89.5,
+                                                                      "healed":  0.0,
+                                                                      "zone_damage":  0.0,
+                                                                      "hp":  8.25
+                                                                  },
+                                                                  {
+                                                                      "shots":  27.95,
+                                                                      "hits":  9.175,
+                                                                      "damage":  91.75,
+                                                                      "healed":  0.0,
+                                                                      "zone_damage":  0.0,
+                                                                      "hp":  10.5
+                                                                  }
+                                                              ],
+                                               "violations":  [
+                                                                  0,
+                                                                  0
+                                                              ]
+                                           },
+                 "lead20-v4-holdout":  {
+                                           "games":  40,
+                                           "wins":  28,
+                                           "draws":  0,
+                                           "losses":  12,
+                                           "mean_scores":  [
+                                                               124.44749999999999,
+                                                               76.245
+                                                           ],
+                                           "mean_stats":  [
+                                                              {
+                                                                  "shots":  33.55,
+                                                                  "hits":  9.525,
+                                                                  "damage":  95.25,
+                                                                  "healed":  0.0,
+                                                                  "zone_damage":  0.13499999999999998,
+                                                                  "hp":  15.235
+                                                              },
+                                                              {
+                                                                  "shots":  33.425,
+                                                                  "hits":  8.475,
+                                                                  "damage":  84.63,
+                                                                  "healed":  0.0,
+                                                                  "zone_damage":  0.26999999999999996,
+                                                                  "hp":  4.4799999999999995
+                                                              }
+                                                          ],
+                                           "violations":  [
+                                                              0,
+                                                              0
+                                                          ]
+                                       }
+             }
+}

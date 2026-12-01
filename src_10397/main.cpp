@@ -36,6 +36,7 @@ int main() {
                             enemy.get("alive").get<bool>(), me.get("reload").get<double>(), zone.get("radius").get<double>(), {},
                             int(message.get("frame").get<double>()), {}, enemy.get("hp").get<double>(),
                             -enemy.get("heading").get<double>(), me.get("hp").get<double>()};
+            if (me.contains("still")) obs.selfStill = me.get("still").get<double>();
             for (const auto& shell : message.get("shells").get<picojson::array>()) {
                 auto& relevant = shell.get("mine").get<bool>() ? obs.outgoing : obs.incoming;
                 double range = std::numeric_limits<double>::infinity();
