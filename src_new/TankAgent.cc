@@ -7,6 +7,13 @@ namespace TankTrouble { constexpr std::array<double, 7> TankAgent::leadFactors; 
 #include <cmath>
 #include <limits>
 
+// Bound compiler work for the large search routines on the submission runner.
+// Keep standard floating-point semantics; do not use fast-math.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize ("O1")
+#endif
+
+
 // A: latch at +10 HP; B: attack temporarily at +10, latch at +20.
 #ifndef PVP_COMMIT_HP
 #define PVP_COMMIT_HP 20

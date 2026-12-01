@@ -1,0 +1,7 @@
+{
+  "runtime": "cpp",
+  "entrypoint": "Submission.cpp",
+  "sources": [
+    "ForecastData.cc"
+  ]
+}

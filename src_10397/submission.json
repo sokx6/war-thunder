@@ -1,5 +1,0 @@
-{
-  "runtime": "cpp",
-  "entrypoint": "main.cpp",
-  "sources": ["TankAgent.cc", "TankAgentPattern.cc", "TankAgentReaction.cc", "TankAgentDodge.cc", "GridPathPlanner.cc", "Vec.cc"]
-}
