@@ -4,7 +4,7 @@
 #include <limits>
 
 #ifndef PVP_REPAIR_MODE
-#define PVP_REPAIR_MODE 1
+#define PVP_REPAIR_MODE 0
 #endif
 
 namespace TankTrouble {

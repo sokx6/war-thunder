@@ -41,7 +41,16 @@ private:
     int enemyHealingUntil = -1, enemyIdleTicks = 0, repairUntil = -1;
     bool committedAttack = false;
     bool attackPaused = false;
+    // Tempo credit for having landed the first hits of an exchange. Equal HP
+    // after a return hit still leaves us ahead on the reload clock, so the
+    // attack intent survives the equalizing hit for a bounded window.
+    int momentumUntil = -1;
+    int momentumHits = 0, momentumTook = 0;
+    bool momentumActive(const Observation& obs) const;
+    bool momentumAimWindow(const Observation& obs) const;
+    void updateMomentum(const Observation& obs, bool dealt, bool took);
     double predictionRiskScale(const Observation& obs) const;
+    bool longShotWasted(const Observation& obs) const;
     Action shootBeforeDodge(const Observation& obs, Action move) const;
     Action exploitOpportunity(const Observation& obs, Action move);
     Action evadePursuer(const Observation& obs, Action move) const;

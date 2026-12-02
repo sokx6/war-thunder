@@ -45,8 +45,99 @@ namespace TankTrouble { constexpr std::array<double, 7> TankAgent::leadFactors; 
 #define PVP_COUNTER_FEATURES 3
 #endif
 #ifndef PVP_REPAIR_MODE
-// 0: legacy repair, 1: nearby cover/close HP breakpoint, 2: wider search.
-#define PVP_REPAIR_MODE 1
+// 0: legacy repair (v13 behaviour), 1: nearby cover/close HP breakpoint,
+// 2: wider search. The proactive-cover line is parked: it met its mechanical
+// requirements but never converted into win rate.
+#define PVP_REPAIR_MODE 0
+#endif
+#ifndef PVP_MOMENTUM
+// Frames the attack intent survives an equalizing hit after we landed first
+// blood. 0 disables the tempo credit and restores the v13 behaviour.
+// MEASURED 2026-12-02: neutral against v13 (104W/83L/13D over 200 games, which
+// is noise in a near self-match) and clearly WORSE against v10 (17W/23L) when
+// the credit also latched the attack state. The mechanism is real - a lead
+// formed at 2-3 cells leaves us 6-9 frames ahead on the reload clock - but
+// tightening the standoff distance turns the duel into a point-blank coin
+// flip. Keep it off until the distance side effect is solved.
+#define PVP_MOMENTUM 0
+#endif
+#ifndef PVP_MOMENTUM_RISK
+// Prediction-risk scale kept while the tempo credit is alive, instead of the
+// full defensive weight (1.00) used at equal HP.
+#define PVP_MOMENTUM_RISK 0.50
+#endif
+#ifndef PVP_MOMENTUM_SLACK
+// How many extra received hits the tempo credit tolerates before revoking.
+// 0 keeps the strict "never out-traded" rule.
+#define PVP_MOMENTUM_SLACK 0
+#endif
+#ifndef PVP_MOMENTUM_MODE
+// 0: off. 1: keep shooting priority only (prediction risk), leaving the
+// standoff distance and separation guards untouched. 2: also treat the credit
+// as an attack latch, which tightens the standoff distance.
+// MEASURED 2026-12-02: mode 2 against v10 gave 17W/23L, clearly worse than the
+// v13 baseline. Do not enable the attack latch.
+#define PVP_MOMENTUM_MODE 0
+#endif
+#ifndef PVP_MOMENTUM_AIM
+// 1: unlock the reload-advantage aim routine via the tempo credit.
+// 2: probe - window always open (reachability check, not a submission value).
+// 3: unlock it from the reload clock alone (enemyDue >= ready+3).
+// MEASURED 2026-12-02 against v10 over 120 games:
+//   v13 baseline 43.75% / -4.58 score margin
+//   mode 1 (momentum-gated)   19/21, no change: the momentum window is too
+//                             narrow to ever open, so it proves nothing.
+//   mode 3 (reload-clock gate) 62W/9D/49L = 51.7% / +12.02 margin
+//   mode 2 (probe, always on)  62W/9D/49L - identical to mode 3, which shows
+//                             "we are ahead on the reload clock" is already the
+//                             common case, so the simpler gate loses nothing.
+// The gain comes from spending the lead on making the pending shot land, not on
+// closing the distance. Keeping the distance guards untouched is essential.
+#define PVP_MOMENTUM_AIM 3
+#endif
+#ifndef PVP_OPENING_PRESS
+// Frames of the opening during which the standoff distance is tightened while
+// both hulls are still at full HP.
+// MEASURED 2026-12-02: completely inert (bit-identical to v13 over 40 games).
+// The opening never reaches the `preferred` standoff logic, because the first
+// shot is fired at 11.6-26.5 cells while the preferred distance only applies
+// once a clear line exists at close range. Left as a switch for later use.
+#define PVP_OPENING_PRESS 0
+#endif
+#ifndef PVP_OPENING_GAP
+// Standoff distance used during the opening press, replacing the default 4.5.
+#define PVP_OPENING_GAP 3.3
+#endif
+#ifndef PVP_FIRE_MAX_FLIGHT
+// Do not spend a reload on a shell whose flight time exceeds this many frames.
+// A 20+ frame shot at 25 cells can always be sidestepped, so the shot costs a
+// full reload window and buys nothing. 0 disables the gate (v13 behaviour).
+// MEASURED 2026-12-02 against v10 over 80 games: same win rate as v13
+// (35/1/44 both) but slightly better mean score (+1.69 vs +1.68) while firing
+// ~2.4 fewer shells per game. Neutral in strength, cheaper in actions, so it is
+// kept here but left off by default until a larger sample confirms the score
+// edge. Threshold matters: 12 and 16 frames were clearly WORSE (13/27, 17/23)
+// because they also suppress mid-range shots.
+#define PVP_FIRE_MAX_FLIGHT 0
+#endif
+#ifndef PVP_ATTACK_GAP
+// Standoff distance used while holding a lead. v13 used 3.1, which sits ABOVE
+// the typical lead-forming distance (measured median 2.97 cells), so the
+// pursuit branch was almost never reached: "if (gap<=desired) return move;"
+// fired first every time. Lowering it lets an advantage actually be pressed.
+// Safety: this only applies while attacking (a real HP lead); the separation
+// guard below (safetyGap) is left untouched.
+#define PVP_ATTACK_GAP 3.1
+#endif
+#ifndef PVP_ATTACK_GAP_FLOOR
+// Hard lower bound so an advantage cannot walk us into a point-blank trade.
+#define PVP_ATTACK_GAP_FLOOR 2.3
+#endif
+#ifndef PVP_CIRCLE_PRESS
+// Percent of tangential motion blended into a lead-pressing approach.
+// 0 = straight in (v13), 100 = pure orbit. Orbiting keeps the range closing
+// without driving head-on into the opponent's barrel.
+#define PVP_CIRCLE_PRESS 0
 #endif
 static_assert(PVP_PREDICTION_PERCENT>=0 && PVP_PREDICTION_PERCENT<=100,
               "Prediction weight must be a percentage");
@@ -495,7 +586,82 @@ double TankAgent::predictionRiskScale(const Observation& obs) const {
     if (lead>=20.0) return 0.15;
     if (lead>=10.0) return 0.50;
 #endif
+#if PVP_MOMENTUM > 0 && (PVP_MOMENTUM_MODE & 1)
+    // Equal HP is not a lost exchange when the equalizing hit merely repaid our
+    // own first hit: both hulls are on identical HP pools, so whoever landed
+    // first is one reload ahead on the clock to the kill. Keep a discounted
+    // prediction cost instead of snapping back to the full defensive weight.
+    // NOTE: this must not also relax the standoff distance or the separation
+    // guard. Those were tried and made the duel a point-blank coin flip.
+    if (momentumActive(obs)) return PVP_MOMENTUM_RISK;
+#endif
     return obs.selfHp-obs.enemyHp>=20.0 ? PVP_PREDICTION_PERCENT/100.0 : 1.0;
+}
+
+bool TankAgent::momentumActive(const Observation& obs) const {
+    return momentumUntil>=0 && obs.frame<=momentumUntil && obs.selfHp>=obs.enemyHp;
+}
+
+// Track the tempo credit which survives an equalizing hit. This is not a free
+// aggression timer: it is revoked the moment the exchange is actually lost
+// (we fall behind on HP) or we start being out-traded.
+void TankAgent::updateMomentum(const Observation& obs, bool dealt, bool took) {
+    if (obs.selfHp>=99.5 && obs.enemyHp>=99.5) {
+        momentumUntil=-1; momentumHits=0; momentumTook=0;
+        return;
+    }
+    if (dealt && obs.selfHp>obs.enemyHp) {
+        momentumHits=std::min(3,momentumHits+1);
+        momentumTook=0;
+        momentumUntil=obs.frame+PVP_MOMENTUM;
+    }
+    if (took) ++momentumTook;
+    // Revoked when the trade turns against us rather than merely even. Allow
+    // ONE more received hit than delivered: a 1:1 exchange still favours the
+    // side which landed first, because that side's kill lands first too.
+    if (obs.selfHp<obs.enemyHp || momentumTook>momentumHits+PVP_MOMENTUM_SLACK) {
+        momentumUntil=-1; momentumHits=0; momentumTook=0;
+    }
+    if (momentumUntil>=0 && obs.frame>momentumUntil) momentumUntil=-1;
+}
+
+// The tempo credit exists to protect an AIM window, not to grant permission to
+// close the distance. When the equalising hit lands we are typically 6-9 frames
+// ahead on the reload clock (measured: reload 0.5-0.9 here versus a freshly
+// fired enemy), so the next shell is ours to place. Spending that lead on
+// tighter standoff turned the duel into a point-blank coin flip; spending it on
+// making the pending shot land does not.
+bool TankAgent::momentumAimWindow(const Observation& obs) const {
+#if PVP_MOMENTUM_AIM > 0
+#if PVP_MOMENTUM_AIM == 2
+    // Reachability probe only: pretend the window is always open. If this does
+    // not move the win rate either, the routine itself is inert and any null
+    // result from the real setting proves nothing.
+    if (obs.reload>0.95) return false;
+    const double gapAny=(enemyPos-agentPose.pos).norm();
+    return gapAny>=1.6 && gapAny<=5.2;
+#else
+    // The credit is only worth spending while we are actually ahead on the
+    // reload clock. That is the objective version of the tempo argument, and it
+    // does not need first blood: an opponent who just fired is 15 frames from
+    // its next shell no matter what the HP numbers say.
+    if (obs.reload>0.95) return false;
+    const double gap=(enemyPos-agentPose.pos).norm();
+    if (gap<1.6 || gap>5.2) return false;
+    const int ready=std::max(1,int(std::lround(obs.reload*10)));
+    const int enemyDue=15-(obs.frame-enemyShotFrame);
+#if PVP_MOMENTUM_AIM == 3
+    // Reload-clock gate alone, no momentum requirement.
+    return enemyDue >= ready+3 && enemyDue <= 15;
+#else
+    if (!momentumActive(obs)) return false;
+    return enemyDue >= ready+3 && enemyDue <= 15;
+#endif
+#endif
+#else
+    (void)obs;
+    return false;
+#endif
 }
 
 Action TankAgent::evadeBeforeShot(const Observation& obs, const Vec& direction, const Vec& sideways,
@@ -1841,6 +2007,14 @@ Action TankAgent::decide(const Observation& obs) {
         if (obs.enemyHp>previousEnemyHp+0.05) enemyHealingUntil=obs.frame+20;
         if (!idle) enemyHealingUntil=-1;
     } else enemyIdleTicks=0;
+#if PVP_MOMENTUM > 0
+    if (previousFrame>=0) {
+        // One shell is 10 HP; zone damage over a few frames stays below 5.
+        const bool took=previousSelfHp-obs.selfHp>5.0;
+        const bool dealt=previousEnemyHp-obs.enemyHp>5.0;
+        updateMomentum(obs,dealt,took);
+    }
+#endif
     updateAdvanced(obs);
     if (!obs.enemyAlive) return {};
     Action move = selectAction(obs);
@@ -1889,6 +2063,11 @@ Action TankAgent::decide(const Observation& obs) {
     move=shootBeforeDodge(obs,move);
 #endif
     move=escapeVisibleShells(obs,move);
+#if PVP_FIRE_MAX_FLIGHT > 0
+    // Final gate: a reload spent on a shell whose flight time is too long to
+    // ever connect is a net loss, because it also opens our own reload window.
+    if (move.fire && longShotWasted(obs)) move.fire=false;
+#endif
 #if PVP_REPAIR_MODE
     Action recovery;
     if (planRepair(obs,recovery)) return recovery;
@@ -2023,6 +2202,22 @@ Action TankAgent::evadePursuer(const Observation& obs, Action move) const {
 }
 #endif
 
+bool TankAgent::longShotWasted(const Observation& obs) const {
+#if PVP_FIRE_MAX_FLIGHT > 0
+    const Vec line=enemyPos-agentPose.pos;
+    const double gap=line.norm();
+    // A shell needs (gap - MUZZLE) / 1.2 frames at best. Long flights are a
+    // guaranteed dodge against any opponent which reacts at all, so the shot
+    // costs a whole reload window and returns nothing.
+    const double flight=(gap-MUZZLE)/1.2;
+    if (flight<=PVP_FIRE_MAX_FLIGHT) return false;
+    return true;
+#else
+    (void)obs;
+    return false;
+#endif
+}
+
 Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
     const double gap=(enemyPos-agentPose.pos).norm();
     const double lead=obs.selfHp-obs.enemyHp;
@@ -2032,6 +2227,15 @@ Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
     if (lead>=PVP_COMMIT_HP) committedAttack=true;
     const int enemyDue=enemyShotFrame>=0 ? std::max(0,14-(obs.frame-enemyShotFrame)) : 0;
     bool attacking=committedAttack || lead>=10.0;
+#if PVP_MOMENTUM > 0
+    // An equalizing hit after our own first hit keeps the intent to fight.
+    // Mode 1 deliberately does NOT latch: latching tightens the standoff
+    // distance and turns the duel into a point-blank coin flip, which measured
+    // worse against v10. Only the shooting priority (prediction risk) is kept.
+#if PVP_MOMENTUM_MODE & 2
+    if (momentumActive(obs)) attacking=true;
+#endif
+#endif
 #if PVP_COUNTER_FEATURES & 2
     if (lead<0.0) attacking=false;
 #endif
@@ -2102,11 +2306,53 @@ Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
     // with the CURRENT lead, rather than assuming the original advantage remains.
     const double advantage=std::clamp(exchangeLead,0.0,50.0);
     const double extraLead=std::max(0.0,advantage-10.0);
-    const double desired=attacking ? std::clamp(3.1-0.020*extraLead,2.3,3.1) :
+    // Hold the fight at a distance where our shells actually connect. Measured
+    // hit rate: 92% inside 2 cells, 56% at 2-3, 18% at 3-4 and ~0 beyond 4.
+    // Raising the hit rate favours the side with more HP, because that side
+    // needs fewer hits to finish, so the standoff is tightened only while we
+    // genuinely hold a lead.
+    const double desired=attacking ?
+        std::clamp(PVP_ATTACK_GAP-0.020*extraLead,PVP_ATTACK_GAP_FLOOR,PVP_ATTACK_GAP) :
         (enemyDue>=7 ? 2.5 : 3.8);
     // Inside dogfight range keep the existing circling/dodge plan. A zero-drive
     // pursuit override would park our hull in front of a loaded opponent.
     if (gap<=desired) return move;
+#if PVP_CIRCLE_PRESS > 0
+    // Pressing a lead by driving straight in measured badly: it raised our hit
+    // rate by 8.4% but the opponent's by 9.1%, because closing on a straight
+    // line also makes US the easier target. Orbit instead - hold the standoff
+    // and move laterally around the opponent, so the range shrinks without
+    // turning our hull into an oncoming target.
+    if (attacking && obs.selfHp>obs.enemyHp && lastClearLine==obs.frame && gap>desired+0.1) {
+        const Vec fromFoe=agentPose.pos-enemyPos;
+        const double radial=fromFoe.norm();
+        if (radial>0.2) {
+            const Vec outward=fromFoe/radial;
+            const Vec tangent(-outward.y(),outward.x());
+            const double blend=std::clamp(PVP_CIRCLE_PRESS/100.0,0.0,1.0);
+            const Vec raw(outward.x()+tangent.x()*blend*orbitSign,
+                          outward.y()+tangent.y()*blend*orbitSign);
+            const double length=raw.norm();
+            if (length<1e-6) return move;
+            const Vec goalDir=raw/length;
+            const Vec waypoint=enemyPos+Vec(goalDir.x()*desired,goalDir.y()*desired);
+            Action press=approach(waypoint);
+            Pose next=agentPose;
+            bool safe=true;
+            for (int k=1;k<=6;++k) {
+                next=advance(next,press.forward,k==1 ? press.turn : 0.0);
+                if (!checkFeasible(k,next,0.035) ||
+                    (next.pos-obs.zone).norm()>obs.zoneRadius-0.65) { safe=false; break; }
+            }
+            if (safe) {
+                // Let the aim/fire layers refine the facing, but keep the orbit
+                // motion. Only carry fire through if it was already planned.
+                press.fire=move.fire;
+                return press;
+            }
+        }
+    }
+#endif
     if (lastClearLine!=obs.frame) {
         if (!healing) return move;
         Action chase=approach(firingPosition(obs,desired));
@@ -2644,8 +2890,16 @@ Action TankAgent::useReloadAdvantage(const Observation& obs, Action baseline) co
     const double range = line.norm();
     const int ready = std::max(1, int(std::lround(obs.reload * 10)));
     const int enemyDue = 15 - (obs.frame - enemyShotFrame);
+#if PVP_MOMENTUM_AIM > 0
+    // The tempo credit explicitly buys this routine. Without it the routine
+    // waits until two point-blank shots have already been exchanged, so the
+    // exact window we care about - just after the equalising hit - is skipped.
+    const bool aimWindow = momentumAimWindow(obs);
+#else
+    const bool aimWindow = false;
+#endif
     if (range < 2.25 || range > 4.8 || lastClearLine != obs.frame ||
-        regularCloseShots < 2 || obs.frame - lastCloseHit > 70 ||
+        (!aimWindow && (regularCloseShots < 2 || obs.frame - lastCloseHit > 70)) ||
         enemyDue < ready + 3 || enemyDue > 15 || obs.enemyHp <= 10.0) return baseline;
 
     constexpr int horizon = 7;
@@ -3717,6 +3971,14 @@ Action TankAgent::planAction(const Observation& obs) {
     if (clear && !returning && distance < 30) {
         // Close the gap against opponents that sidestep only after a shot.
         double preferred = pressing ? 1.7 : (missScore >= 1 && meanLateralSpeed < 0.15 ? 3.15 : 4.5);
+#if PVP_OPENING_PRESS > 0
+        // While both hulls are untouched the duel is decided by who lands the
+        // first shell, not by who survives the exchange. Trade distance for
+        // flight time: a 3.3 cell shot arrives ~3 frames sooner than 4.5.
+        if (obs.frame<=PVP_OPENING_PRESS && obs.selfHp>=99.5 && obs.enemyHp>=99.5 &&
+            !pressing && missScore<1)
+            preferred=PVP_OPENING_GAP;
+#endif
     if (advancedOpponent) preferred = std::min(preferred, 1.9);
         if ((!pressing || distance < preferred) && radialSpeed < -0.13 && distance < 4.0) action.forward = -1;
         else if (motion.norm() < 0.04 && missScore < 1 && distance < preferred) action.forward = -1;
