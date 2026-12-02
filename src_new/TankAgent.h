@@ -49,6 +49,12 @@ private:
     bool momentumActive(const Observation& obs) const;
     bool momentumAimWindow(const Observation& obs) const;
     void updateMomentum(const Observation& obs, bool dealt, bool took);
+    // Retreat when the exchange is losing. HP is almost always a multiple of
+    // 10 (zone damage and repair are rare), so the meaningful measure of a
+    // deficit is how many more hits we still need to survive versus theirs.
+    int decentPeakHp = 100;
+    bool decentActive(const Observation& obs) const;
+    Action disengage(const Observation& obs, Action planned);
     double predictionRiskScale(const Observation& obs) const;
     bool longShotWasted(const Observation& obs) const;
     Action shootBeforeDodge(const Observation& obs, Action move) const;

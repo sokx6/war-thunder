@@ -135,9 +135,123 @@ namespace TankTrouble { constexpr std::array<double, 7> TankAgent::leadFactors; 
 #endif
 #ifndef PVP_CIRCLE_PRESS
 // Percent of tangential motion blended into a lead-pressing approach.
-// 0 = straight in (v13), 100 = pure orbit. Orbiting keeps the range closing
-// without driving head-on into the opponent's barrel.
+// 0 = off (v13/v14 behaviour). The orbit holds the CURRENT radius, never
+// closes it: closing measured worse both with a straight charge and with an
+// orbit that also shortened the range.
 #define PVP_CIRCLE_PRESS 0
+#endif
+#ifndef PVP_DODGE_FLOOR
+// Lower bound applied to the risk weight that drives evasive steering, as a
+// percentage of the neutral (1.0) weight. Why this exists:
+// predictionRiskScale drops to 0.05 when 40 HP ahead, and that same number is
+// multiplied into every evasion score. Holding a lead therefore switched our
+// dodging almost completely off, which matches the observed pattern of losing
+// the return trade right after taking the lead. A lead should buy aggression,
+// not blindness. 100 restores full dodging at every score; 0 is the old
+// behaviour.
+#define PVP_DODGE_FLOOR 0
+#endif
+#ifndef PVP_SHELL_AVOID
+// Extra weight for shells that are already airborne and will pass close to us.
+// NOTE (2026-12-02): measured to be DEAD CODE. It was placed in
+// evadeBeforeShot, which only runs when range > 5.25 during a dogfight, and the
+// candidate it changed was then overwritten by aimAndFire and later layers -
+// 4892 frames produced just 1 differing action. Also redundant: evadeIncoming
+// already scores real airborne shells at a fixed weight of 2.0, independent of
+// the lead-based scaling. Kept disabled for reference.
+#define PVP_SHELL_AVOID 0
+#endif
+#ifndef PVP_ADV_DODGE
+// The advanced-opponent classifier currently disables evasion outright:
+//     if (advancedOpponent) return action;   // in evadeIncoming
+// with the comment "advanced bots almost never hit us (measured 0-4%)".
+// That measurement came from weak historical opponents. A genuinely strong
+// opponent also predicts, but lands hits, so blanket-disabling evasion is a
+// real handicap. 0 = old behaviour (skip evasion when classified advanced),
+// 1 = require a low observed hit rate before skipping.
+// MEASURED (2026-12-02): against v10 this switch changes 0 of 4812 frames,
+// because v10 hits ~24% of the time and is therefore classified advBoss, never
+// advancedOpponent. Kept for completeness; not the cause of the reported issue.
+#define PVP_ADV_DODGE 0
+#endif
+#ifndef PVP_LEAD_EVADE
+// evadePredictedRelease - the pre-emptive dodge against the opponent's NEXT
+// shot - is skipped entirely once we lead by more than 5 HP:
+//     if (... || obs.selfHp > obs.enemyHp + 5.0) return baseline;
+// and its proactive trigger also requires selfHp <= enemyHp + 0.1.
+// So holding any real lead turns off anticipation of the enemy's return shot.
+// This is a third, independent mechanism that lets a strong opponent land the
+// counter-hit that equalises the exchange.
+// 0 = old behaviour (skip when leading), 1 = keep it with a decaying weight.
+//
+// MEASURED 2026-12-02 over two independent 120-game seed batches against v10:
+// change reaches 0.90% of frames (3.05% of close-range dogfight frames).
+//   batch A (2027xxxx): wins 62 vs 58, lead-hit 701 vs 727, close-hit 489 vs 499
+//   batch B (20271xxx): wins 56 vs 57, lead-hit 747 vs 749, close-hit 500 vs 520
+//   combined: wins 118 vs 115, lead-hit 1448 vs 1476 (-1.9%),
+//             close-hit 989 vs 1019 (-2.9%), lead-equalised 188 vs 192
+// Win rate is inside noise (v10 is a same-lineage opponent, see 8.10), but the
+// behaviour metrics improve on BOTH batches, so this is shipped for platform
+// verification rather than claimed as a proven gain.
+#define PVP_LEAD_EVADE 100
+#endif
+#ifndef PVP_LEAD_EVADE_HP
+// HP lead at which the pre-emptive dodge has fully faded out (percent of the
+// neutral weight is derived linearly between 5 HP and this value).
+#define PVP_LEAD_EVADE_HP 40
+#endif
+#ifndef PVP_DISENGAGE
+// Retreat when the exchange is being lost, instead of holding the dogfight.
+// 0 = old behaviour. 1 = retreat when the deficit in SURVIVABLE HITS reaches
+// PVP_DISENGAGE_HITS.
+//
+// MEASURED 2026-12-02 against v10, 120 games on the same seed batch as v15:
+//   v15          62W/2D/56L, mean score 102.49, 8.79 hits, 41/99 leads lost
+//   disengage    51W/1D/68L, mean score  88.95, 7.68 hits, 43/95 leads lost
+//   mean engagement range 4.891 -> 4.899 (unchanged), our hit rate 23.8% -> 21.8%
+// The retreat never opened the distance (the baseline already fights at ~4.9
+// cells, and the retreat target was 5.0), so it converted aimed shots into
+// movement for no defensive benefit. Physically there is no standoff that is
+// both safe and effective: hit rate is 0% beyond 4.5 cells and 56-92% inside 3,
+// so a distance that avoids damage also stops us scoring.
+// A first version that also retreated when our HP fell 20 below this game's
+// peak collapsed to 8W/32L with 1.7 zone damage per game, because that rule
+// also fired at parity and walked the hull into the closing ring.
+#define PVP_DISENGAGE 0
+#endif
+#ifndef PVP_DISENGAGE_HITS
+// Deficit in survivable hits that forces a retreat.
+#define PVP_DISENGAGE_HITS 2
+#endif
+#ifndef PVP_DISENGAGE_DROP
+// HP drop from our own peak that also forces a retreat, even at parity.
+#define PVP_DISENGAGE_DROP 20
+#endif
+#ifndef PVP_DISENGAGE_GAP
+// Distance the retreat tries to open, in cells.
+#define PVP_DISENGAGE_GAP 5.0
+#endif
+#ifndef PVP_LEAD_FIRE
+// enterShotRange is the layer that commits us to closing in for a shot. Its gate
+// actively holds us back while we are NOT behind:
+//     if (!pressing && (... || (obs.selfHp>=obs.enemyHp && shotsSinceHit<2)))
+//         return move;
+// i.e. with equal-or-better HP and fewer than two consecutive hits, the layer
+// declines to enter firing range.
+//
+// MEASURED 2026-12-02 against v10, 120 games on the same seed batch as v15:
+//   v15       62W/2D/56L, mean score 102.49, 41/99 leads lost
+//   leadfire  60W/3D/57L, mean score  99.93, 38/98 leads lost
+// Win rate is inside noise (v10 is same-lineage, see 8.10) but this is the only
+// candidate that improved the behaviour it targeted:
+//   share of our shots fired while +20 HP: 5.7% -> 6.7% (+18% relative)
+//   hit rate while +20 HP:               72.4% -> 80.0%
+//   share while +10..+19 HP:             10.5% -> 11.8%
+// Zone damage stayed safe at 0.103 (the collapsed retreat version reached 1.725).
+// Absolute volume is small because a +20 state is short-lived: 40% of games
+// reach it, but the lead is usually given back quickly. Raising the share
+// further needs the lead to last longer, not a lower firing gate.
+#define PVP_LEAD_FIRE 1
 #endif
 static_assert(PVP_PREDICTION_PERCENT>=0 && PVP_PREDICTION_PERCENT<=100,
               "Prediction weight must be a percentage");
@@ -664,12 +778,90 @@ bool TankAgent::momentumAimWindow(const Observation& obs) const {
 #endif
 }
 
+// ---- Losing-exchange retreat -------------------------------------------------
+// HP is almost always an exact multiple of 10 because zone damage and repair
+// are rare, so a raw HP gap is a poor measure. What actually decides the duel
+// is how many more shells each side can absorb:
+//     hitsToSurvive = ceil(hp / 10)
+// A 2-hit deficit means the opponent can finish us while we still need two
+// more connections, which is not a race worth running.
+bool TankAgent::decentActive(const Observation& obs) const {
+#if PVP_DISENGAGE > 0
+    const int mine=std::max(1,int(std::ceil(obs.selfHp/10.0)));
+    const int theirs=std::max(1,int(std::ceil(obs.enemyHp/10.0)));
+    // Only a genuine deficit in survivable hits justifies retreat. The earlier
+    // "peak dropped by N" rule also fired at parity and kept us backing away
+    // indefinitely: measured 8W/32L with 1.7 zone damage per game, because the
+    // retreat walked into the closing zone.
+    if (theirs-mine>=PVP_DISENGAGE_HITS) return true;
+    return false;
+#else
+    (void)obs;
+    return false;
+#endif
+}
+
+// Retreat instead of trading. Only reacts when we are actually behind on
+// survivor count, and only opens the distance - it does not abandon the fight
+// for good, so the next frame re-evaluates from scratch.
+Action TankAgent::disengage(const Observation& obs, Action planned) {
+#if PVP_DISENGAGE > 0
+    if (!decentActive(obs)) return planned;
+    // Never override a shot which is already lined up; giving up a certain hit
+    // to retreat would lose the trade anyway.
+    if (planned.fire && obs.reload<=0.1) return planned;
+    const Vec line=enemyPos-agentPose.pos;
+    const double gap=line.norm();
+    if (gap>=PVP_DISENGAGE_GAP) return planned;
+    const Vec axis=line/gap;
+    const Vec side(-axis.y(),axis.x());
+    // Prefer a diagonal back-off so we are not a stationary target while
+    // retreating: pure reverse keeps the hull on the enemy's firing line.
+    double best=-std::numeric_limits<double>::infinity();
+    Action selected=planned;
+    // Hard rule: never retreat further from the zone centre than we already
+    // are. The first version ignored this and backed into the closing ring,
+    // taking 1.7 zone damage per game.
+    const double zoneRoom=std::max(0.0,(agentPose.pos-obs.zone).norm());
+    for (double sign : {-1.0,1.0}) {
+        const Vec goal=agentPose.pos-Vec(axis.x()*PVP_DISENGAGE_GAP,axis.y()*PVP_DISENGAGE_GAP)
+                       +Vec(side.x()*2.0*sign,side.y()*2.0*sign);
+        Action run=approach(goal);
+        Pose next=agentPose;
+        bool safe=true;
+        for (int k=1;k<=6;++k) {
+            next=advance(next,run.forward,k==1 ? run.turn : 0.0);
+            if (!checkFeasible(k,next,0.035) ||
+                (next.pos-obs.zone).norm()>obs.zoneRadius-0.6 ||
+                (next.pos-obs.zone).norm()>zoneRoom+0.12) { safe=false; break; }
+        }
+        if (!safe) continue;
+        const double opened=(next.pos-enemyPos).norm()-gap;
+        const double room=lateralRoom(next.pos,enemyPos,obs.zone,obs.zoneRadius);
+        const double score=2.4*opened+0.5*room;
+        if (score>best) { best=score; selected={run.forward,run.turn,false}; }
+    }
+    return selected;
+#else
+    (void)obs;
+    return planned;
+#endif
+}
+
 Action TankAgent::evadeBeforeShot(const Observation& obs, const Vec& direction, const Vec& sideways,
                                    Action planned) const {
     double bestScore = -std::numeric_limits<double>::infinity();
     Action best = planned;
     const int untilReady = std::max(0, 14 - (obs.frame - enemyShotFrame));
     const double gap = (enemyPos - agentPose.pos).norm();
+#if PVP_DODGE_FLOOR > 0
+    // Keep a floor under the evasion weight. Without it, predictionRiskScale
+    // (0.05 at +40 HP) multiplies the risk term down to noise and the hull stops
+    // dodging the moment it takes a lead.
+    const double riskWeight=std::max(PVP_DODGE_FLOOR/100.0,predictionRiskScale(obs));
+#else
+    const double riskWeight=predictionRiskScale(obs);
+#endif
     constexpr int steps = 8;
     for (double speed : {-1.0, 1.0}) {
         for (double turn : {-1.0, -0.67, -0.33, 0.0, 0.33, 0.67, 1.0, planned.turn}) {
@@ -707,10 +899,33 @@ Action TankAgent::evadeBeforeShot(const Observation& obs, const Vec& direction, 
                 Vec delta = track[4] - track[0];
                 double lateral = delta * sideways;
                 const bool canFire = planned.fire && turn == planned.turn;
+#if PVP_SHELL_AVOID > 0
+                // Already-airborne shells are a certain threat: their trajectory
+                // does not depend on anything the opponent decides next. Measure
+                // the real clearance to each one along this candidate path and
+                // charge it separately, so a lead-scaling factor cannot wave it
+                // away. This is what a strong opponent exploits when it fires on
+                // our approach instead of waiting.
+                double shellRisk=0.0;
+                for (const Path& shell:paths) {
+                    const auto end=std::min(shell.samples.size(),size_t(steps*SUBSTEPS));
+                    double nearest=2.0;
+                    for (size_t j=0;j<end;++j) {
+                        const int frameIndex=int(j)/SUBSTEPS;
+                        if (frameIndex+1>steps) break;
+                        nearest=std::min(nearest,(shell.samples[j]-track[frameIndex+1]).norm());
+                    }
+                    // Ignore shells that are already comfortably clear.
+                    shellRisk+=std::max(0.0,0.75-nearest);
+                }
+#endif
                 double score = std::abs(lateral) - 0.65 * (delta * direction)
-                             + 0.8 * std::abs((track[1] - track[0]) * sideways) - 7 * predictionRiskScale(obs) * risk
+                             + 0.8 * std::abs((track[1] - track[0]) * sideways) - 7 * riskWeight * risk
+#if PVP_SHELL_AVOID > 0
+                             - (PVP_SHELL_AVOID/100.0)*7.0*shellRisk
+#endif
                              - 3.0 * std::max(0.0, (pose.pos - obs.zone).norm() - obs.zoneRadius + 0.85)
-                             + 0.03 * orbitSign * lateral + (canFire ? 0.18+0.8*std::max(0.0,1-predictionRiskScale(obs)) : 0.0)
+                             + 0.03 * orbitSign * lateral + (canFire ? 0.18+0.8*std::max(0.0,1-riskWeight) : 0.0)
                              - 0.5 * std::max(0.0, 2.75 - closeGap);
                 if (score > bestScore) {
                     bestScore = score;
@@ -724,7 +939,17 @@ Action TankAgent::evadeBeforeShot(const Observation& obs, const Vec& direction, 
 
 Action TankAgent::evadeIncoming(const Observation& obs, Action action, int ticks, Action* following) const {
     // 进阶人机几乎打不中我们（实测 0~4%）：不为躲弹牺牲瞄准，专心输出
+#if PVP_ADV_DODGE > 0
+    // Only skip evasion when the opponent has actually been missing. The
+    // original blanket skip assumed "predicts + advanced" implies "cannot hit",
+    // which does not hold for a strong opponent that both leads and lands hits.
+    if (advancedOpponent) {
+        const double acc=advShots>0 ? double(advHits)/double(advShots) : 0.0;
+        if (acc<PVP_ADV_DODGE/100.0) return action;
+    }
+#else
     if (advancedOpponent) return action;
+#endif
     double best = -std::numeric_limits<double>::infinity();
     Action choice = action;
     for (double speed : {-1.0, 1.0, action.forward}) {
@@ -2017,6 +2242,11 @@ Action TankAgent::decide(const Observation& obs) {
 #endif
     updateAdvanced(obs);
     if (!obs.enemyAlive) return {};
+    // Track our own high-water mark so "we were ahead and lost it" is visible
+    // even after the lead has been fully given back.
+#if PVP_DISENGAGE > 0
+    decentPeakHp=std::max(decentPeakHp,int(obs.selfHp));
+#endif
     Action move = selectAction(obs);
     move = aimAtReversal(obs,move);
     const double gap=(obs.enemy-obs.self.pos).norm();
@@ -2063,6 +2293,12 @@ Action TankAgent::decide(const Observation& obs) {
     move=shootBeforeDodge(obs,move);
 #endif
     move=escapeVisibleShells(obs,move);
+#if PVP_DISENGAGE > 0
+    // Last layer: if the exchange is being lost, stop feeding it. Placed here
+    // so no earlier layer can re-commit us to a losing dogfight. Incoming
+    // shells were already handled above, so this does not walk us into a shot.
+    move=disengage(obs,move);
+#endif
 #if PVP_FIRE_MAX_FLIGHT > 0
     // Final gate: a reload spent on a shell whose flight time is too long to
     // ever connect is a net loss, because it also opens our own reload window.
@@ -2318,37 +2554,52 @@ Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
     // pursuit override would park our hull in front of a loaded opponent.
     if (gap<=desired) return move;
 #if PVP_CIRCLE_PRESS > 0
-    // Pressing a lead by driving straight in measured badly: it raised our hit
-    // rate by 8.4% but the opponent's by 9.1%, because closing on a straight
-    // line also makes US the easier target. Orbit instead - hold the standoff
-    // and move laterally around the opponent, so the range shrinks without
-    // turning our hull into an oncoming target.
-    if (attacking && obs.selfHp>obs.enemyHp && lastClearLine==obs.frame && gap>desired+0.1) {
+    // Measured (2026-12-02): lateral motion is very effective at close range -
+    // 2-3 cells, standing still is hit 90.3% of the time versus 43.1% while
+    // moving - but every attempt that ALSO closed the distance lost, because
+    // the opponent benefits from shorter range at least as much.
+    //
+    // So orbit at a CONSTANT radius: the waypoint uses the current distance
+    // instead of `desired`, and the radial component is zeroed. Distance is
+    // preserved exactly; only the tangential speed changes.
+    if (attacking && obs.selfHp>obs.enemyHp && lastClearLine==obs.frame) {
         const Vec fromFoe=agentPose.pos-enemyPos;
         const double radial=fromFoe.norm();
-        if (radial>0.2) {
+        // Keep a hard floor so this can never become a point-blank trade.
+        if (radial>PVP_ATTACK_GAP_FLOOR+0.4) {
             const Vec outward=fromFoe/radial;
-            const Vec tangent(-outward.y(),outward.x());
-            const double blend=std::clamp(PVP_CIRCLE_PRESS/100.0,0.0,1.0);
-            const Vec raw(outward.x()+tangent.x()*blend*orbitSign,
-                          outward.y()+tangent.y()*blend*orbitSign);
-            const double length=raw.norm();
-            if (length<1e-6) return move;
-            const Vec goalDir=raw/length;
-            const Vec waypoint=enemyPos+Vec(goalDir.x()*desired,goalDir.y()*desired);
-            Action press=approach(waypoint);
-            Pose next=agentPose;
-            bool safe=true;
-            for (int k=1;k<=6;++k) {
-                next=advance(next,press.forward,k==1 ? press.turn : 0.0);
-                if (!checkFeasible(k,next,0.035) ||
-                    (next.pos-obs.zone).norm()>obs.zoneRadius-0.65) { safe=false; break; }
+            // Pick the orbit direction that has room, so a wall does not stall it.
+            const double sweep=std::atan2(outward.y(),outward.x());
+            const double step=PVP_CIRCLE_PRESS/100.0*22.0*DEG;
+            double bestRoom=-1.0, bestAngle=sweep;
+            for (int dir=-1;dir<=1;dir+=2) {
+                const double angle=sweep+dir*step;
+                const Vec probe(enemyPos.x()+radial*std::cos(angle),
+                                enemyPos.y()+radial*std::sin(angle));
+                if (!free(probe,enemyPos)) continue;
+                const double room=(probe-obs.zone).norm()<obs.zoneRadius-0.6 ? radial : -1.0;
+                if (room>bestRoom) { bestRoom=room; bestAngle=angle; orbitSign=dir; }
             }
-            if (safe) {
-                // Let the aim/fire layers refine the facing, but keep the orbit
-                // motion. Only carry fire through if it was already planned.
-                press.fire=move.fire;
-                return press;
+            if (bestRoom>0.0) {
+                const Vec waypoint(enemyPos.x()+radial*std::cos(bestAngle),
+                                   enemyPos.y()+radial*std::sin(bestAngle));
+                Action press=approach(waypoint);
+                // Force full throttle: half-speed measured WORSE than standing
+                // still (36.1% hit rate at 0.05-0.12 cells/frame versus 19.1%
+                // still and 7.5% at full speed). Hesitating is the worst state.
+                press.forward=1.0;
+                Pose next=agentPose;
+                bool safe=true;
+                for (int k=1;k<=6;++k) {
+                    next=advance(next,press.forward,k==1 ? press.turn : 0.0);
+                    if (!checkFeasible(k,next,0.035) ||
+                        (next.pos-obs.zone).norm()>obs.zoneRadius-0.65) { safe=false; break; }
+                }
+                // Reject the move if it shortens the range beyond a small margin.
+                if (safe && (next.pos-enemyPos).norm()>=radial-0.12) {
+                    press.fire=move.fire;
+                    return press;
+                }
             }
         }
     }
@@ -2754,9 +3005,27 @@ Action TankAgent::evadePredictedRelease(const Observation& obs, Action baseline)
         (obs.enemyHp-obs.selfHp<=20.0 || (PVP_COUNTER_FEATURES & 2)) &&
         hostileAngle<=TURN_STEP*(due+1)+8.0;
 #endif
+#if PVP_LEAD_EVADE > 0
+    // Keep anticipating the opponent's next shot while ahead, with a weight that
+    // fades as the lead grows. Fully skipping the dodge at +5 HP gave a strong
+    // opponent a free counter-hit, which is exactly the "we cannot dodge but
+    // they can" pattern.
+    const double leadHp=obs.selfHp-obs.enemyHp;
+    double leadDodgeWeight=1.0;
+    if (leadHp>5.0) {
+        const double span=std::max(1.0,double(PVP_LEAD_EVADE_HP)-5.0);
+        leadDodgeWeight=std::max(0.0,1.0-(leadHp-5.0)/span)*(PVP_LEAD_EVADE/100.0);
+    }
+    const bool dodgeAllowed=leadDodgeWeight>0.02;
+    if (range < 1.15 || range > 4.65 || age < 9 || age > 20 ||
+        obs.frame - lastClearLine > 2 ||
+        (!proactive && !advBoss && !recentThreat && leadHp>5.0) ||
+        !dodgeAllowed) return baseline;
+#else
     if (range < 1.15 || range > 4.65 || age < 9 || age > 20 ||
         obs.frame - lastClearLine > 2 || (!proactive && !advBoss && !recentThreat) ||
         obs.selfHp > obs.enemyHp + 5.0) return baseline;
+#endif
 
     double leadSum = 0.0;
     double leadWeight = 0.0;
@@ -3143,8 +3412,17 @@ Action TankAgent::enterShotRange(const Observation& obs, Action move) {
     if (std::abs(recentEnemyMotion*side)<0.075 && gap>2.6) return move;
     const int enemyDue=std::max(1,15-(obs.frame-enemyShotFrame));
     const bool pressing=obs.frame-pressureStart<=4;
+#if PVP_LEAD_FIRE > 0
+    // Do not refuse to enter firing range merely because we are ahead and have
+    // not yet landed two in a row. Holding a lead while declining to close in
+    // is how a lead stalls instead of growing.
+    if (!pressing && (obs.frame-pressureStart<=12 ||
+        (enemyDue<=3 && obs.frame-enemyShotFrame<22) ||
+        (obs.selfHp<obs.enemyHp && shotsSinceHit<2))) return move;
+#else
     if (!pressing && (obs.frame-pressureStart<=12 || (enemyDue<=3 && obs.frame-enemyShotFrame<22) ||
         (obs.selfHp>=obs.enemyHp && shotsSinceHit<2))) return move;
+#endif
     // Pursue the point where our forward motion can enter one-tick reach
     // during the enemy reload. Both plausible exits have to remain hittable.
     const Pose original=advance(agentPose,move.forward,move.turn);
