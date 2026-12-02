@@ -3,6 +3,7 @@
 #pragma GCC optimize ("O1")
 #endif
 #include "TankAgent.cc"
+#include "TankAgentRepair.cc"
 #include "TankAgentPattern.cc"
 #include "TankAgentReaction.cc"
 #include "TankAgentDodge.cc"

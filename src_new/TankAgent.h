@@ -30,11 +30,21 @@ public:
     Action decide(const Observation& obs);
 
 private:
+    enum class RepairPhase { Idle, Seeking, Resting };
+    RepairPhase repairPhase=RepairPhase::Idle;
+    Vec repairSpot;
+    double repairGoalHp=0, repairLastHp=-1;
+    int repairNextSearch=0, repairDeadline=-1, repairRestStart=-1;
+    double repairBreakpoint(double hp) const;
+    bool repairSpotSafe(const Observation& obs, Vec point, int futureTicks, int approachTicks) const;
+    bool planRepair(const Observation& obs, Action& action);
     int enemyHealingUntil = -1, enemyIdleTicks = 0, repairUntil = -1;
     bool committedAttack = false;
     bool attackPaused = false;
     double predictionRiskScale(const Observation& obs) const;
+    Action shootBeforeDodge(const Observation& obs, Action move) const;
     Action exploitOpportunity(const Observation& obs, Action move);
+    Action evadePursuer(const Observation& obs, Action move) const;
     static constexpr int TURN_STEP = 18;
     enum { MOVING_FORWARD=1, MOVING_BACKWARD=2, ROTATING_CW=4, ROTATING_CCW=8 };
     enum { LEFT_SIDE, RIGHT_SIDE };
