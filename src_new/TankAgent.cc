@@ -253,6 +253,120 @@ namespace TankTrouble { constexpr std::array<double, 7> TankAgent::leadFactors; 
 // further needs the lead to last longer, not a lower firing gate.
 #define PVP_LEAD_FIRE 1
 #endif
+#ifndef PVP_LEAD_PREFERRED
+// planAction keeps a preferred standoff of 4.5 cells and backs off whenever the
+// gap drops below preferred-0.35. Measured behaviour of v16 (16 games,
+// 18010 combat frames, scripts/diag-aggression.py):
+//
+//   lead bucket      frames   mean gap   mean drive   opening%   ready_fire%
+//   behind             2623      2.93        +0.06      43.7%        49.4%
+//   even..+9          12345      4.01        +0.03      42.2%        20.8%
+//   +10..+19           2189      3.06        -0.01      44.5%        42.3%
+//   +20..+39            688      2.74        -0.26      48.3%        81.2%
+//   +40 up              165      2.88        -0.18      43.0%        52.9%
+//
+// So while holding a real lead we are mostly BACKING OFF (-0.26 throttle,
+// opening 48% vs closing 44%) even though 81% of shots are released on time.
+// The cause is that exploitOpportunity wants ~3.1 cells but planAction, which
+// runs earlier and owns the final motion, wants 4.5. At 2.7 cells planAction
+// reverses. Lower PVP_LEAD_PREFERRED to let planAction hold the same range the
+// advantage layer wants, so a lead stops drifting backwards.
+// 0 disables (v16 behaviour).
+#define PVP_LEAD_PREFERRED 0
+#endif
+#ifndef PVP_LEAD_PREFERRED_GAP
+// Standoff planAction aims for while we hold a lead, in cells.
+#define PVP_LEAD_PREFERRED_GAP 2.9
+#endif
+#ifndef PVP_RELOAD_DODGE
+// dodgeReload is the layer that spends the reload window moving off the
+// opponent's firing line, and it lives inside fightClose:
+//     if (range > 1.05 && range < 4.6 && reload >= 3 &&
+//         (untilEnemy <= min(6, reload-1) || (!paths.empty() && since <= 2)))
+//         return dodgeReload(obs, planned, reload, untilEnemy);
+//
+// Measured behaviour of v16 (scripts/diag-lead-retreat.py, 8 games):
+// of 474 frames at lead>=20 within 5 cells, 209 (44%) were backing off, and
+// 162 of those were full reverse (-1.0) with 100% line of sight and only 2%
+// firing. Mean reload at those frames was 1.04, i.e. just after our own shot.
+//
+// Root cause inside dodgeReload: the threat term is scaled by
+// predictionRiskScale, which falls to 0.15 at +20 HP and 0.05 at +40:
+//     cost += predictionRiskScale(obs) * (fire==enemyReady ? 13.0 : 5.0) * ...
+// so at +20 the danger of standing in front of a loaded barrel is worth ~1/7 of
+// its even-HP value, while the standoff term (1.6 * |dist - 2.3|) is unscaled.
+// The result is a hull that reverses away on the reload clock but never actually
+// dodges - the worst of both.
+// 0 = v16 (scaled by lead), 1 = keep the full threat weight regardless of lead.
+#define PVP_RELOAD_DODGE 0
+#endif
+#ifndef PVP_NO_REVERSE
+// dodgeReload offers reversing as a defensive option. It is not one: a shell
+// moves 1.2 cells/frame and the hull 0.25, so backing along the firing line
+// cannot clear the shot, while sideways motion does (measured hit rate at 2-3
+// cells: 90.3% standing still, 43.1% moving). Reversing only surrenders a
+// winning position.
+//
+// Measured behaviour of v16 (scripts/diag-lead-retreat.py, 8 games): of 474
+// frames at lead>=20 within 5 cells, 209 (44%) were backing off and 162 were
+// full reverse (-1.0), with 100% line of sight and 2% firing. Three independent
+// sources were found:
+//   1. rangedDuel  : score -= 1.4*max(0, guardRange-nextRange), guardRange=4.5
+//   2. dodgeReload : -1.0 in the candidate set, plus a `reverse` flag that flips
+//                    drive to -speed once the enemy has reloaded
+//   3. skirmish    : pattern 2 drives -drive for the whole stretch after
+//                    t >= due+1, i.e. sustained retreat exactly while the
+//                    opponent's reload completes
+//
+// 0 = v16 (reversing allowed).
+// 1 = drop the -1.0 / reverse candidates in dodgeReload.
+// 2 = also drop the sustained retreat in skirmish, i.e. no reversing anywhere.
+//
+// RESULT at level 2 (120 games, seed 20270001): full-reverse frames 287 -> 55
+// (-81%), frames spent at lead>=20 in close range 474 -> 287 (-39%), our fire
+// rate in those frames 2% -> 5%. But win rate 62/1/57 vs 58/1/61 (noise) and
+// first_hit_by got WORSE, 49:68 versus 59:57.
+// PLATFORM RESULT (2026-12-02): v17 performed worse than v16. So the erratic
+// reversing is genuinely useful - it makes our movement harder to pre-aim,
+// which the first_hit_by regression predicted. Do not delete reversing again;
+// if it is changed, it must GAIN defensive value (combine retreat with lateral
+// motion) rather than be removed.
+#define PVP_NO_REVERSE 0
+#endif
+#ifndef PVP_CLOSE_IN
+// While holding a lead, 33.1% of our shots are fired from 3-4 cells, where the
+// measured hit rate is only 28% (0-2 cells: 100%, 2-3: 66%). Meanwhile being
+// behind, only 27.7% of shots come from that band. So the lead state is where
+// our shot quality degrades - we hold the "middling" distance the user
+// described instead of converting the advantage.
+//
+// This tightens two things while ahead:
+//   1. the attack standoff (PVP_ATTACK_GAP_MID below), so exploitOpportunity
+//      actually presses instead of returning early at `gap <= desired`
+//   2. the projected-range term in the duel evaluation, so a trajectory that
+//      ends in the 3-4 cell dead band scores worse than one that ends closer
+// 0 = v16 behaviour.
+//
+// MEASURED 2026-12-02 (120 games, seed 20270001, vs v10): win rate unchanged
+// (57/2/61 versus 58/1/61, mean score 97.36 vs 97.35) but the shot distribution
+// moved out of the dead band while holding a lead:
+//   lead>=+10, fired from 3-4 cells: 33.1% -> 26.0%   (hit rate there: 28%)
+//   lead>=+10, fired from 2-3 cells: 25.0% -> 37.2%   (hit rate there: 63%)
+// No metric regressed. Shipped for platform verification.
+#define PVP_CLOSE_IN 1
+#endif
+#ifndef PVP_ATTACK_GAP_MID
+// Standoff exploitOpportunity aims for while ahead, replacing PVP_ATTACK_GAP
+// (3.1). The old value sat just above the typical 2.9-cell engagement, so the
+// pursuit branch almost never ran.
+#define PVP_ATTACK_GAP_MID 2.4
+#endif
+#ifndef PVP_CLOSE_IN_BONUS
+// Extra score for projected range inside 2.6 cells while ahead.
+// Stored as an integer percent so it can be tuned from the command line; the
+// code divides by 100.
+#define PVP_CLOSE_IN_BONUS 220
+#endif
 static_assert(PVP_PREDICTION_PERCENT>=0 && PVP_PREDICTION_PERCENT<=100,
               "Prediction weight must be a percentage");
 
@@ -1659,7 +1773,16 @@ Action TankAgent::skirmish(const Observation& obs, Vec velocity) {
                         const double aim=bearing(aimAt-path[t].pos);
                         const double turn=turnToward(path[t].angle,aim+std::copysign(swing,wing));
                         const bool reverse=pattern==1 ? (t%2!=0) : pattern==2 && t>=due+1;
-                        const double speed=reverse ? -drive : drive;
+                        // pattern 2 backs away for the whole stretch after the
+                        // opponent's reload completes, which is exactly where the
+                        // measured full-reverse frames cluster (reload 0.6-1.5 at
+                        // 2.6 cells with a clear line). Reversing along the firing
+                        // line cannot outrun a 12 cells/s shell; only sideways
+                        // motion does. Keep the weave (pattern 1) but drop the
+                        // sustained retreat when PVP_NO_REVERSE > 1.
+                        const bool sustainedReverse=pattern==2 && t>=due+1;
+                        const bool dropReverse=PVP_NO_REVERSE>1 && sustainedReverse;
+                        const double speed=dropReverse ? drive : (reverse ? -drive : drive);
                         path[k]=advance(path[t],speed,turn);
                         if (k==2) second={speed,turn,fireAt==1};
                         if (due<=6 && enemyAngle<60 && range<=6.5 && k>=due-2 && k<=due+1) {
@@ -1671,8 +1794,28 @@ Action TankAgent::skirmish(const Observation& obs, Vec velocity) {
                         // Close during the opponent's reload, leaving enough time to open the gap again.
                         const double room = firstShot && !pressuredAtCloseRange
                             ? std::clamp(0.18*(due-t-3),0.0,1.05) : 0.0;
+#if PVP_CLOSE_IN > 0
+                        // This term starts charging at 3.65 cells and is the main
+                        // reason our shots cluster in the 3-4 cell band (28% hit
+                        // rate) instead of inside 3 cells (56-100%). While we hold
+                        // a lead with more HP, the shorter range benefits us more
+                        // than it benefits the opponent, because we need fewer
+                        // hits to finish. Lower the threshold that triggers the
+                        // penalty and add a bonus for finishing really close.
+                        const double pressLead = obs.selfHp - obs.enemyHp;
+                        const double guardBand = pressLead > 0.0 ? 3.05 : 3.65;
+                        const double close=std::max(0.0,guardBand+(recentlyHit ? 0.6 : 0.0)-room-gap);
+                        value-=2.4*close*close+(firstShot ? 1.2 : 0.48)*std::max(0.0,gap-(4.35-room));
+                        if (pressLead > 0.0 && obs.enemyHp > 10.0) {
+                            // Reward ending the horizon inside 2.6 cells: that is
+                            // the band where our shells essentially always land.
+                            const double terminal = (path[horizon].pos - foe[horizon]).norm();
+                            value += (PVP_CLOSE_IN_BONUS/100.0) * std::max(0.0, 2.6 - terminal) * 3.0;
+                        }
+#else
                         const double close=std::max(0.0,3.65+(recentlyHit ? 0.6 : 0.0)-room-gap);
                         value-=2.4*close*close+(firstShot ? 1.2 : 0.48)*std::max(0.0,gap-(4.35-room));
+#endif
                         if (k<=5) {
                             const double worstGap=(path[k].pos-enemyPos).norm()-0.25*k;
                             value-=3.0*std::max(0.0,3.15-room-worstGap);
@@ -1849,7 +1992,19 @@ Action TankAgent::rangedDuel(const Observation& obs, Vec velocity, double prefer
                 for (int k=1;k<=6;++k) risk+=0.85*std::max(0.0,3.3-(track[k].pos-projected).norm());
             }
             const double guardRange=parked ? std::min(preferred,shotRange) : preferred;
-            double score= -risk -1.4*std::max(0.0,guardRange-nextRange)
+            // guardRange is the standoff this layer defends: it subtracts
+            // 1.4 per cell whenever the projected range is SHORTER than it. With
+            // the default preferred of 4.5 and a real dogfight at 2.7 cells,
+            // that is a 2.5-point penalty for the very position where our shells
+            // connect, and it is paid every frame - which is where the full-speed
+            // reversing at +20 HP comes from.
+            // Holding a lead does not make a closer fight worse, so scale the
+            // "too close" penalty by the lead instead of charging it in full.
+            double closePenalty=1.4;
+#if PVP_LEAD_PREFERRED > 0
+            if (obs.selfHp>obs.enemyHp) closePenalty=PVP_LEAD_PREFERRED/100.0;
+#endif
+            double score= -risk -closePenalty*std::max(0.0,guardRange-nextRange)
                           -0.42*std::max(0.0,nextRange-guardRange-1.0);
             score -= 22.0*std::clamp((0.66-minClearance)/0.25,0.0,1.0);
             if (ready && aimed) score += 6.8;
@@ -1891,9 +2046,24 @@ Action TankAgent::dodgeReload(const Observation& obs, Action planned, int reload
     double best = -std::numeric_limits<double>::infinity();
     // Model discrete movement before the next enemy shot and compare the clearance
     // at the exact frame when the observed shell or the predicted shot can reach us.
+    std::array<double, 2> speeds{-1.0, 1.0};
+    std::array<bool, 2> reversals{false, true};
+#if PVP_NO_REVERSE > 0
+    // Reversing straight back along the line of fire does nothing defensively:
+    // a shell travels at 12 cells/s and a hull at 2.5, so backing away cannot
+    // outrun it, while sidestepping does (90.3% -> 43.1% hit rate at 2-3 cells).
+    // Measured in v16: of 474 frames at lead>=20 within 5 cells, 162 were full
+    // reverse (-1.0) with 100% line of sight and 2% firing. Those frames simply
+    // give up a won position. Drop BOTH reversing sources: the -1.0 speed and
+    // the `reverse` flag that flips drive to -speed once the enemy has reloaded.
+    speeds[0] = 0.0;
+#if PVP_NO_REVERSE > 1
+    reversals[1] = false;
+#endif
+#endif
     for (double offset : {0.0, -55.0, 55.0, -90.0, 90.0}) {
-        for (double speed : {-1.0, 1.0}) {
-            for (bool reverse : {false, true}) {
+        for (double speed : speeds) {
+            for (bool reverse : reversals) {
                 std::array<Pose, horizon + 1> track;
                 track[0] = agentPose;
                 double firstTurn = 0, firstSpeed = speed, cost = 0;
@@ -1938,7 +2108,14 @@ Action TankAgent::dodgeReload(const Observation& obs, Action planned, int reload
                         const double along = delta*ray;
                         miss = std::min(miss, std::hypot(delta.cross(ray), along-std::clamp(along,begin,begin+1.0)));
                     }
-                    cost += predictionRiskScale(obs)*(fire==enemyReady ? 13.0 : 5.0) * std::clamp((0.62-miss)/0.38,0.0,1.0);
+#if PVP_RELOAD_DODGE > 0
+                    // Standing in front of a loaded barrel costs the same10 HP
+                    // whether we are ahead or behind, so do not discount it.
+                    const double threatWeight=1.0;
+#else
+                    const double threatWeight=predictionRiskScale(obs);
+#endif
+                    cost += threatWeight*(fire==enemyReady ? 13.0 : 5.0) * std::clamp((0.62-miss)/0.38,0.0,1.0);
                 }
                 double value = -cost;
                 if (firstSpeed==planned.forward && std::abs(firstTurn-planned.turn)<0.1) value += 0.2;
@@ -2548,10 +2725,17 @@ Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
     // needs fewer hits to finish, so the standoff is tightened only while we
     // genuinely hold a lead.
     const double desired=attacking ?
+#if PVP_CLOSE_IN > 0
+        // Pressed standoff while ahead. PVP_ATTACK_GAP (3.1) sat just above the
+        // typical 2.9-cell engagement, so `gap<=desired` returned early and the
+        // pursuit below never ran. 3-4 cells is exactly where we measured a 28%
+        // hit rate while holding a lead.
+        std::clamp(std::min(PVP_ATTACK_GAP,double(PVP_ATTACK_GAP_MID))-0.020*extraLead,
+                   PVP_ATTACK_GAP_FLOOR,std::min(PVP_ATTACK_GAP,double(PVP_ATTACK_GAP_MID))) :
+#else
         std::clamp(PVP_ATTACK_GAP-0.020*extraLead,PVP_ATTACK_GAP_FLOOR,PVP_ATTACK_GAP) :
+#endif
         (enemyDue>=7 ? 2.5 : 3.8);
-    // Inside dogfight range keep the existing circling/dodge plan. A zero-drive
-    // pursuit override would park our hull in front of a loaded opponent.
     if (gap<=desired) return move;
 #if PVP_CIRCLE_PRESS > 0
     // Measured (2026-12-02): lateral motion is very effective at close range -
@@ -4249,6 +4433,13 @@ Action TankAgent::planAction(const Observation& obs) {
     if (clear && !returning && distance < 30) {
         // Close the gap against opponents that sidestep only after a shot.
         double preferred = pressing ? 1.7 : (missScore >= 1 && meanLateralSpeed < 0.15 ? 3.15 : 4.5);
+#if PVP_LEAD_PREFERRED > 0
+        // Holding a lead should not drift backwards. planAction owns the final
+        // motion, and its default 4.5-cell standoff makes the hull reverse at the
+        // 2.7-3.1 cells where our shells actually connect.
+        if (obs.selfHp>obs.enemyHp && !pressing && missScore<1)
+            preferred=std::min(preferred,double(PVP_LEAD_PREFERRED_GAP));
+#endif
 #if PVP_OPENING_PRESS > 0
         // While both hulls are untouched the duel is decided by who lands the
         // first shell, not by who survives the exchange. Trade distance for
