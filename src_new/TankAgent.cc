@@ -367,6 +367,162 @@ namespace TankTrouble { constexpr std::array<double, 7> TankAgent::leadFactors; 
 // code divides by 100.
 #define PVP_CLOSE_IN_BONUS 220
 #endif
+#ifndef PVP_CONTACT_PRESS
+// Drive all the way into the opponent after taking a lead, instead of stopping
+// at the 2.4-cell standoff PVP_CLOSE_IN picked.
+//
+// The reason contact is qualitatively different from "short range" is
+// finishContactShot: inside reach = MUZZLE + 6*SHELL_STEP + HIT_RADIUS = 2.12
+// cells a single forward step already covers EVERY position the opponent can
+// legally occupy that frame (it enumerates 12 wall-slide corners). The shot
+// stops being probabilistic and becomes a certainty for whoever fires first.
+// Trading certainty for certainty favours the side with more HP, because it
+// needs fewer remaining exchanges to finish.
+//
+// PVP_CLOSE_IN only lowered the standoff to 2.4 cells, and exploitOpportunity
+// additionally refuses to press below safetyGap 2.1 cells, so the hull has never
+// actually made contact. This layer closes the last 2 cells.
+//
+// Gate: we are loaded, the opponent is NOT about to fire (their reload is the
+// only thing that matters, because a simultaneous contact shot merely keeps the
+// lead rather than extending it), and we have a clear line.
+// 0 disables. Otherwise the value is the minimum HP lead required, in HP.
+#define PVP_CONTACT_PRESS 0
+#endif
+#ifndef PVP_CONTACT_PRESS_GAP
+// Maximum distance (hundredths of a cell) from which contactPress will start
+// closing. Larger values make the hull cross the 3-4 cell dead band on purpose.
+#define PVP_CONTACT_PRESS_GAP 600
+#endif
+#ifndef PVP_TRADE_TRAPPED
+// When an incoming shell cannot be cleared by ANY immediate move, stop spending
+// the frame on evasion and spend it on the return shot instead.
+//
+// escapeVisibleShells returns the planned action when every candidate fails, but
+// by then the earlier defensive layers (guardShot, dodgeReload, evadeBeforeShot)
+// have already turned the hull off its firing bearing, and it never sets fire.
+// So a trapped hull pays for the hit AND gives up the trade - the worst of both.
+// The hit lands whether or not we move, so the only remaining choice is whether
+// we also land ours.
+// 0 disables.
+#define PVP_TRADE_TRAPPED 0
+#endif
+#ifndef PVP_COVER_RETREAT
+// When we are losing the exchange, break the opponent's line of sight instead of
+// merely opening the distance.
+//
+// PVP_DISENGAGE already tried "retreat" and failed (51W/68L, then 8W/32L): it
+// only walked away, and the measured engagement range did not change at all
+// (4.891 -> 4.899), because there is no distance that is both safe and
+// effective - our hit rate is 0% beyond 4.5 cells. Withdrawing straight back
+// therefore converted aimed shots into movement and bought nothing.
+//
+// This is the other half of the user's suggestion: go to a position where the
+// opponent cannot see us at all. Cover is a discrete advantage, unlike distance,
+// and it also stops the zone from being the only thing we lose HP to.
+// 0 disables. Otherwise the minimum hit deficit which triggers it.
+#define PVP_COVER_RETREAT 0
+#endif
+#ifndef PVP_COVER_GAP
+// Maximum distance at which coverRetreat will look for a hiding spot.
+#define PVP_COVER_GAP 600
+#endif
+#ifndef PVP_STICKY_CHASE
+// "Stick to the opponent like glue" - keep pressing forward into contact instead
+// of touching and backing off.
+//
+// Why PVP_CONTACT_PRESS failed even though its reasoning was right: it only
+// implemented the APPROACH half. It ran before finishContactShot, guardShot and
+// escapeVisibleShells, all of which can undo it, and it scored candidates purely
+// by "how much closer did I get", so once the hull arrives (or is blocked by the
+// hull-hull collision) every remaining candidate scored <= 0 and the layer
+// handed control back to the normal logic. The normal logic then either backs
+// off explicitly (planAction's `distance < preferred - 0.35 -> forward = -1`,
+// and its "back out of close quarters" block) or spends the frame on evasion.
+// Measured result: at 0-1.25 cells the hull still backed off in 56.4% of frames
+// and pressed in only 38.9%. That is "dive in, then retreat", not pursuit.
+//
+// This layer is different in three ways:
+//   1. it runs LAST, after escapeVisibleShells, so nothing downstream can
+//      overwrite it (that is where PVP_NO_REVERSE's mistake was made)
+//   2. it only requires a clear line and a loaded-or-loading gun, not a lead
+//   3. its objective is not "got closer" but "stay in contact": candidates are
+//      scored by final distance, so being already adjacent still yields a
+//      positive score for holding forward instead of releasing throttle
+//
+// The hull-hull rule makes this concrete: the engine cancels BOTH tanks' moves
+// when they would overlap, so pressing in pins the pair at ~0.76 cells. At that
+// range `finishContactShot`'s coverage check applies and every shell connects.
+// 0 disables compilation. Any other value is the minimum HP lead required, so a
+// negative value means "always chase" and is the easiest way to measure the
+// mechanism's raw effect before adding the HP gate.
+//
+// MEASURED 2026-12-05 against v10 over 120 games:
+//   unconditional (-999)               44W/4D/72L = 36.7%, 7.43 surviving HP
+//   ourDue <= enemyDue                  64W/4D/52L = 53.3%
+//   their gun empty (PVP_STICKY_READY=2) 72W/4D/44L = 60.0%, 14.31 surviving HP
+// and directly against v18 over 200 games, twice, on independent seed batches:
+//   2025xxxx  113W/8D/79L = 56.5%  (p=0.016)
+//   2045xxxx  115W/7D/78L = 57.5%  (p=0.009)
+//   combined  228W/15D/157L = 57.0%
+// The choice of gate is the whole result. Unconditional pursuit loses badly
+// because it hands the opponent extra contact shots too: at 0-2 cells they went
+// from 64 shells at 87.5% to 124 at 99.2%. Gating on "their barrel is empty"
+// reverses that - our 0-2 shell count rises 67 -> 106 while theirs FALLS 64 -> 57,
+// because they never get to set up a shot from the range where shells connect.
+#define PVP_STICKY_CHASE -999
+#endif
+#ifndef PVP_STICKY_GAP
+// Distance (hundredths of a cell) at which stickyChase stops driving and starts
+// holding position. Contact is ~0.76 cells, so this sits just above it.
+#define PVP_STICKY_GAP 105
+#endif
+#ifndef PVP_STICKY_RANGE
+// Distance (hundredths of a cell) from which stickyChase will begin pursuing.
+#define PVP_STICKY_RANGE 1000
+#endif
+#ifndef PVP_STICKY_DODGE
+// Whether stickyChase is allowed to be overridden by an incoming shell.
+// 0 = it always holds contact (maximum pressure, accepts the trade).
+// 1 = a shell which would hit within 2 frames still breaks the chase.
+#define PVP_STICKY_DODGE 1
+#endif
+#ifndef PVP_STICKY_READY
+// Reload-clock gate on stickyChase.
+//
+// Unconditional pursuit measured 44W/4D/72L (36.7%) against v10 and lost 1.86 HP
+// per game. The hit table explains it: at 0-2 cells the opponent released 124
+// shells at 99.2% while we released 112 at 94.6%, so pressing handed them more
+// shots AND better ones. Their 2-3 cell band collapsed from 115 shots at 62.6%
+// to 27 at 25.9% - we did push them out of their good range - but that gain was
+// smaller than the loss at contact.
+//
+// The missing ingredient is timing, not geometry. Pressing is only a trade
+// advantage if we arrive with the gun at least as ready as theirs, because the
+// hull-hull rule cancels BOTH tanks' moves: the pair locks at ~0.76 cells and
+// then it is purely a reload race, resolved by whoever fires first.
+// 0 disables the gate (always chase). 1 requires ourDue <= enemyDue.
+// 2 requires their gun to be EMPTY (enemyDue >= PVP_STICKY_EMPTY) - the strictly
+//   free approach, measured 60.0% over 120 games.
+// 3 press whenever we are AHEAD, or whenever HP is level and our gun finishes
+//   loading no later than theirs (the user's stated policy). MEASURED 2026-12-05:
+//   52.5% against v10 (vs 60.0% for mode 2) and 48.5% head-to-head against mode 2
+//   over 200 games. The reason is that contact is symmetric: pressing while ahead
+//   raises OUR 0-2 cell hit rate 89.6% -> 94.9% but raises THEIRS 87.5% -> 97.8%,
+//   because a trailing opponent can only score from inside contact range. Being
+//   ahead therefore argues for denying contact, not forcing it; only the
+//   "their barrel is empty" window is a free approach.
+// SHIPS IN v20 anyway: the local opponents are same-lineage bots, and the user
+// observed this pattern working in real ladder games where opponents hesitate.
+// The platform result is the only way to settle the disagreement.
+#define PVP_STICKY_READY 3
+#endif
+#ifndef PVP_STICKY_EMPTY
+// Frames of enemy reload still remaining that count as "their gun is empty"
+// when PVP_STICKY_READY == 2. Mode 3 no longer uses this value; it is kept so the
+// measured mode-2 configuration stays reproducible.
+#define PVP_STICKY_EMPTY 8
+#endif
 static_assert(PVP_PREDICTION_PERCENT>=0 && PVP_PREDICTION_PERCENT<=100,
               "Prediction weight must be a percentage");
 
@@ -2456,6 +2612,12 @@ Action TankAgent::decide(const Observation& obs) {
     move = evadePredictedRelease(obs, useReloadAdvantage(obs, move));
     move = aimFromShotHistory(obs, planOpeningExchange(obs, move));
     move=exploitOpportunity(obs,move);
+#if PVP_CONTACT_PRESS > 0
+    // Contacts the opponent after taking a lead. Runs AFTER exploitOpportunity
+    // (which owns the pursuit decision and bails out at gap<=desired) but BEFORE
+    // finishContactShot, so the certainty shot can take over inside 2.12 cells.
+    move=contactPress(obs,move);
+#endif
 #if PVP_COUNTER_FEATURES & 4
     move=evadePursuer(obs,move);
 #endif
@@ -2470,6 +2632,13 @@ Action TankAgent::decide(const Observation& obs) {
     move=shootBeforeDodge(obs,move);
 #endif
     move=escapeVisibleShells(obs,move);
+#if PVP_COVER_RETREAT > 0
+    // Last decision layer after evasion: when the exchange is already lost, stop
+    // trading and break the line of sight. Placed after escapeVisibleShells so an
+    // immediate shell still takes priority, and before repair so a hidden hull
+    // can use the pause to recover.
+    move=coverRetreat(obs,move);
+#endif
 #if PVP_DISENGAGE > 0
     // Last layer: if the exchange is being lost, stop feeding it. Placed here
     // so no earlier layer can re-commit us to a losing dogfight. Incoming
@@ -2480,6 +2649,14 @@ Action TankAgent::decide(const Observation& obs) {
     // Final gate: a reload spent on a shell whose flight time is too long to
     // ever connect is a net loss, because it also opens our own reload window.
     if (move.fire && longShotWasted(obs)) move.fire=false;
+#endif
+#if PVP_STICKY_CHASE != 0
+    // Absolute last motion authority. PVP_CONTACT_PRESS ran mid-cascade and was
+    // overwritten by finishContactShot / guardShot / escapeVisibleShells, so the
+    // measured result was "close in, then back off" (at contact range the hull
+    // still reversed in 56.4% of frames and pressed in only 38.9%). Anything that
+    // must actually hold is placed here.
+    move=stickyChase(obs,move);
 #endif
 #if PVP_REPAIR_MODE
     Action recovery;
@@ -2842,6 +3019,330 @@ Action TankAgent::exploitOpportunity(const Observation& obs, Action move) {
     return attack;
 }
 
+#if PVP_STICKY_CHASE != 0
+// Pursuit: stay in contact with the opponent instead of touching and releasing.
+//
+// The difference from contactPress is the objective function. contactPress asked
+// "which candidate closes the most distance", which becomes vacuously true once
+// the hull arrives, so it returned `move` unchanged at exactly the range where
+// the pressure is supposed to happen. This layer asks "which candidate ends
+// closest to the opponent", which keeps full throttle positive even when the
+// collision has already stopped us at ~0.76 cells.
+//
+// It deliberately does not require a lead by itself; PVP_STICKY_READY owns that
+// decision. The HP cost of one incoming hit is the same either way, and a
+// trading race is won by the side that needs fewer hits or lands first.
+Action TankAgent::stickyChase(const Observation& obs, Action move) const {
+    const double lead=obs.selfHp-obs.enemyHp;
+    if (lead<double(PVP_STICKY_CHASE)) return move;
+    const Vec line=enemyPos-agentPose.pos;
+    const double gap=line.norm();
+    if (gap<0.10 || gap>PVP_STICKY_RANGE/100.0) return move;
+    if (obs.enemyHp<=10.0 || obs.selfHp<=10.0) return move;
+    if (headingForZone) return move;
+    // A wall between the hulls means we are not actually pressuring anything.
+    if (lastClearLine!=obs.frame) return move;
+    // Never suppress a shot which is already lined up.
+    if (move.fire && obs.reload<=0.1) return move;
+#if PVP_STICKY_READY > 0
+    // Contact locks both hulls at ~0.76 cells, so arrival turns the fight into a
+    // pure reload race, resolved by whoever fires first.
+    {
+        const int ourDue=std::max(0,int(std::lround(obs.reload*10.0)));
+        const int enemyDue=std::max(0,14-(obs.frame-enemyShotFrame));
+#if PVP_STICKY_READY == 2
+        // Their barrel is empty: they cannot answer for several frames, so the
+        // approach is strictly free and we arrive loaded.
+        if (enemyDue<int(PVP_STICKY_EMPTY)) return move;
+#elif PVP_STICKY_READY == 3
+        // The user's stated policy: press when ahead, or level on HP and no
+        // slower on the reload clock. Measured worse than mode 2 (see the header
+        // comment) because contact is symmetric.
+        const bool ahead=lead>0.5;
+        const bool levelAndFaster=lead>=-0.5 && ourDue<=enemyDue;
+        if (!ahead && !levelAndFaster) return move;
+#else
+        if (ourDue>enemyDue) return move;
+#endif
+    }
+#endif
+#if PVP_STICKY_DODGE > 0
+    // A shell arriving within two frames still wins: eating it for free is not
+    // pressure, it is just damage. Beyond that horizon, contact is the priority.
+    for (const auto& shell:paths) {
+        for (int k=0;k<2;++k)
+            if (frameClearance(shell,k,agentPose.pos)<HIT_RADIUS+0.06) return move;
+    }
+#endif
+    const double holdGap=PVP_STICKY_GAP/100.0;
+    // Score by final distance. Full throttle beats half throttle even when both
+    // are blocked, because a blocked full-throttle move keeps the collision and
+    // therefore keeps the opponent pinned.
+    double best=-std::numeric_limits<double>::infinity();
+    Action selected=move;
+    for (double drive : {1.0,0.5}) {
+        for (double turn : {0.0,move.turn,-1.0,-0.5,0.5,1.0,
+                            turnToward(agentPose.angle,bearing(line))}) {
+            Pose next=agentPose;
+            bool feasible=true;
+            for (int k=1;k<=4;++k) {
+                const double steering=k==1 ? turn : turnToward(next.angle,bearing(enemyPos-next.pos));
+                next=advance(next,drive,steering);
+                if (!checkFeasible(k,next,0.02)) { feasible=false; break; }
+                const int shrink=std::clamp(obs.frame+k,400,750)-std::clamp(obs.frame,400,750);
+                if ((next.pos-obs.zone).norm()>obs.zoneRadius-shrink*17.0/350.0-0.45) {
+                    feasible=false;
+                    break;
+                }
+            }
+            if (!feasible) continue;
+            const double finalGap=(next.pos-enemyPos).norm();
+            // Angular error keeps the barrel pointed at the target so the
+            // certainty shot in finishContactShot can actually be taken.
+            const double error=std::abs(std::remainder(bearing(enemyPos-next.pos)-next.angle,360.0));
+            // Holding below holdGap earns a flat bonus instead of a per-cell one:
+            // past contact there is nothing left to gain, and oscillating around
+            // the threshold is what produced the "dive in and retreat" pattern.
+            double score;
+            if (finalGap<=holdGap) score=4.0;
+            else score=4.0-6.0*(finalGap-holdGap);
+            score-=0.010*error;
+            score-=0.05*std::abs(turn-move.turn);
+            if (drive>=1.0) score+=0.25;
+            if (score>best) { best=score; selected={drive,turn,false}; }
+        }
+    }
+    if (best==-std::numeric_limits<double>::infinity()) return move;
+    // Close enough to take the certainty shot: let finishContactShot and the aim
+    // layers decide about firing rather than clearing a flag another layer set.
+    if (best>0.0) {
+        selected.fire=move.fire;
+        return selected;
+    }
+    return move;
+}
+#endif
+
+#if PVP_COVER_RETREAT > 0
+// Break the opponent's line of sight when we are losing the exchange.
+//
+// PVP_DISENGAGE failed because retreating cannot buy safety: hit rate is 0%
+// beyond 4.5 cells, so there is no distance that stops their fire without also
+// stopping ours, and the measured engagement range never moved at all.
+// Cover is different in kind - it removes their ability to shoot at any range -
+// and it costs nothing in accuracy once we step back out.
+//
+// Measured 2026-12-03 (scripts/diag-cover.py, 8 games): while behind and in the
+// opponent's line of fire (923 frames), a cell the opponent cannot shoot into
+// existed within 4.5 cells in 91.1% of them. So the opportunity is real; any
+// version of this layer that reports "no target found" is a bug, not a result.
+Action TankAgent::coverRetreat(const Observation& obs, Action move) const {
+    const int deficitInHits=std::max(0,int(std::ceil(obs.enemyHp/10.0)))-
+                            std::max(0,int(std::ceil(obs.selfHp/10.0)));
+    if (deficitInHits<double(PVP_COVER_RETREAT)) return move;
+    // Never give up a shot which is already lined up: that trade is won here.
+    if (move.fire && obs.reload<=0.1) return move;
+    const Vec line=enemyPos-agentPose.pos;
+    const double gap=line.norm();
+    if (gap<1.0 || gap>PVP_COVER_GAP/100.0) return move;
+    if (obs.selfHp<=10.0) return move;
+    if (obs.enemyHp<=10.0) return move;
+    if (headingForZone) return move;
+    // "Hidden" is a property of the direct line between the two hull centres:
+    // a wall between them is what makes cover cover. edgeAim must NOT be used -
+    // it searches for a shooting angle, so it returns true for any visible
+    // target and is the wrong predicate here.
+    auto hiddenFrom=[&](const Vec& point) {
+        const Vec delta=point-enemyPos;
+        const double distance=delta.norm();
+        if (distance<0.05) return false;
+        const Vec ray(delta.x()/distance,delta.y()/distance);
+        return wallContact(enemyPos,ray,distance)<=distance-0.02;
+    };
+    // Already hidden: nothing to gain, and churning between two equally hidden
+    // cells would lose the position for free.
+    if (hiddenFrom(agentPose.pos)) return move;
+
+    // Search reachable cells for one the opponent cannot see.
+    const int width=int(grid.front().size()), height=int(grid.size());
+    std::vector<int> cost(size_t(width)*size_t(height),-1);
+    const int startX=std::clamp(int(agentPose.pos.x()),0,width-1);
+    const int startY=std::clamp(int(agentPose.pos.y()),0,height-1);
+    std::vector<int> queue{startY*width+startX};
+    cost[size_t(queue[0])]=0;
+    const double ownZoneDistance=(agentPose.pos-obs.zone).norm();
+    double best=-std::numeric_limits<double>::infinity();
+    Vec goal=agentPose.pos;
+    bool found=false;
+    for (size_t i=0;i<queue.size();++i) {
+        const int cell=queue[i];
+        const int x=cell%width, y=cell/width;
+        const int depth=cost[size_t(cell)];
+        if (depth<=14) {
+            for (const auto& d : {std::pair<int,int>{1,0},std::pair<int,int>{-1,0},
+                                  std::pair<int,int>{0,1},std::pair<int,int>{0,-1}}) {
+                const int nx=x+d.first, ny=y+d.second;
+                if (wall(nx,ny)) continue;
+                const int next=ny*width+nx;
+                if (cost[size_t(next)]>=0) continue;
+                cost[size_t(next)]=depth+1;
+                queue.push_back(next);
+            }
+        }
+        if (depth<1 || depth>14) continue;
+        const Vec centre(x+0.5,y+0.5);
+        const double centreZone=(centre-obs.zone).norm();
+        if (!hiddenFrom(centre)) continue;
+        // The zone is the one damage source that cannot be dodged or blocked.
+        if (centreZone>ownZoneDistance-0.2) continue;
+        if (centreZone>obs.zoneRadius-0.9) continue;
+        // Prefer nearby cover which also puts distance between the hulls: close
+        // enough to reach before they can close in around the wall, far enough
+        // that re-emerging is a surprise rather than a re-entry into their line.
+        const double score=-0.62*depth-0.30*(centre-enemyPos).norm();
+        if (score>best) { best=score; goal=centre; found=true; }
+    }
+    if (!found) return move;
+
+    // Break the route into waypoints >=1.2 cells apart so driveTo follows it
+    // through open ground instead of cutting a corner into a wall.
+    std::vector<Vec> route;
+    {
+        int cell=std::clamp(int(goal.y()),0,height-1)*width+std::clamp(int(goal.x()),0,width-1);
+        std::vector<Vec> back;
+        int guard=0;
+        while (cell>=0 && guard++<40) {
+            back.emplace_back((cell%width)+0.5,(cell/width)+0.5);
+            const int depth=cost[size_t(cell)];
+            if (depth<=0) break;
+            int nextCell=-1;
+            const int x=cell%width, y=cell/width;
+            for (const auto& d : {std::pair<int,int>{1,0},std::pair<int,int>{-1,0},
+                                  std::pair<int,int>{0,1},std::pair<int,int>{0,-1}}) {
+                const int nx=x+d.first, ny=y+d.second;
+                if (wall(nx,ny)) continue;
+                const int cand=ny*width+nx;
+                if (cost[size_t(cand)]==depth-1) { nextCell=cand; break; }
+            }
+            if (nextCell<0) break;
+            cell=nextCell;
+        }
+        std::reverse(back.begin(),back.end());
+        Vec last=agentPose.pos;
+        for (const Vec& point : back) {
+            if ((point-last).norm()>=1.2) { route.push_back(point); last=point; }
+        }
+        if (route.empty()) route.push_back(back.empty() ? goal : back.back());
+    }
+
+    // Drive the route, but verify both walls and shells. A retreat that eats a
+    // shell is worse than not retreating.
+    Action selected=move;
+    bool planned=false;
+    Vec waypoint=route.front();
+    for (const Vec& point : route) {
+        const Action drive=driveTo(point);
+        Pose pose=agentPose;
+        bool safe=true;
+        for (int k=1;k<=6;++k) {
+            pose=advance(pose,k==1 ? drive.forward : (pose.pos-point).norm()>0.35 ? 1.0 : drive.forward,
+                         k==1 ? drive.turn : turnToward(pose.angle,bearing(point-pose.pos)));
+            if (!checkFeasible(k,pose,0.030)) { safe=false; break; }
+            const int shrink=std::clamp(obs.frame+k,400,750)-std::clamp(obs.frame,400,750);
+            if ((pose.pos-obs.zone).norm()>obs.zoneRadius-shrink*17.0/350.0-0.55) {
+                safe=false;
+                break;
+            }
+        }
+        if (!safe) continue;
+        selected=drive;
+        waypoint=point;
+        planned=true;
+        break;
+    }
+    if (!planned) return move;
+    (void)waypoint;
+    return {selected.forward,selected.turn,false};
+}
+#endif
+
+#if PVP_CONTACT_PRESS > 0
+// Drive into the opponent and take the point-blank trade.
+//
+// Why contact is different from "close range": finishContactShot enumerates
+// every position the opponent can occupy on the next frame (12 wall-slide
+// corners) and verifies that one muzzle direction covers all of them. Inside
+// reach = MUZZLE + 6*SHELL_STEP + HIT_RADIUS = 2.12 cells that is achievable, so
+// the shot stops being probabilistic. Trading certainty for certainty favours
+// whoever needs fewer remaining hits, i.e. the side holding the HP lead.
+//
+// Conditions:
+//   - our gun is loaded (a contact shot we cannot fire is just a collision)
+//   - the opponent cannot fire on the same frame: if both hulls land a sure hit
+//     simultaneously the HP gap is unchanged, so pressing into a loaded barrel
+//     only converts a lead into a coin flip on the following exchange
+//   - we have a clear line (no point driving at a wall)
+Action TankAgent::contactPress(const Observation& obs, Action move) const {
+    const double lead=obs.selfHp-obs.enemyHp;
+    if (lead<double(PVP_CONTACT_PRESS)) return move;
+    const Vec line=enemyPos-agentPose.pos;
+    const double gap=line.norm();
+    if (gap<1.0 || gap>PVP_CONTACT_PRESS_GAP/100.0) return move;
+    if (obs.enemyHp<=10.0) return move;
+    if (headingForZone || lastClearLine!=obs.frame) return move;
+    // Never discard a shot which is already lined up.
+    if (move.fire && obs.reload<=0.1) return move;
+    // Crossing the last two cells takes several frames, so the press has to
+    // start while we are still reloading - gating on `reload<=0.1` made the
+    // layer reachable on only 0.31% of frames and unable to cover 0.25 cells.
+    // The correct gate is not "already loaded" but "loaded no later than them":
+    // at contact both shells arrive on the same frame, so the exchange is a pure
+    // race of reload clocks and the hull that is still reloading when it arrives
+    // simply donates a hit. Measured with the naive `enemyDue>2` gate, pressing
+    // raised OUR hit rate at 0-2 cells from 91.3% to 95.7% but raised THEIRS from
+    // 85.7% to 97.1%, because we arrived unarmed and they were waiting.
+    const int ourDue=std::max(0,int(std::lround(obs.reload*10.0)));
+    const int enemyDue=std::max(0,14-(obs.frame-enemyShotFrame));
+    if (enemyDue<=2) return move;
+    // Arrive loaded: our clock must expire no later than theirs.
+    if (ourDue>enemyDue) return move;
+
+    // Score closing moves by how much they shorten the range while keeping a
+    // firing solution at contact. Both full throttle and hard turn are searched
+    // because a wall can make the straight line illegal.
+    double best=-std::numeric_limits<double>::infinity();
+    Action selected=move;
+    for (double drive : {1.0,0.5}) {
+        for (double turn : {move.turn,-1.0,-0.5,0.0,0.5,1.0}) {
+            Pose next=agentPose;
+            bool feasible=true;
+            for (int k=1;k<=3;++k) {
+                next=advance(next,drive,k==1 ? turn : turnToward(next.angle,bearing(enemyPos-next.pos)));
+                if (!checkFeasible(k,next,0.03) || (next.pos-obs.zone).norm()>obs.zoneRadius-0.55) {
+                    feasible=false;
+                    break;
+                }
+            }
+            if (!feasible) continue;
+            const double closed=gap-(next.pos-enemyPos).norm();
+            // Never overshoot into a collision that is stopped by the server.
+            if (closed<0.02) continue;
+            const double error=std::abs(std::remainder(bearing(enemyPos-next.pos)-next.angle,360.0));
+            // Shortening the range is the objective; keeping the barrel on the
+            // target is the tie-break. Turn cost prevents dithering.
+            const double score=3.2*closed-0.010*error-0.05*std::abs(turn-move.turn);
+            if (score>best) { best=score; selected={drive,turn,false}; }
+        }
+    }
+    if (best==-std::numeric_limits<double>::infinity()) return move;
+    // Keep the firing flag: finishContactShot and the aim layers may still want
+    // it, and suppressing it here would delete a shot the press is creating room
+    // for.
+    selected.fire=move.fire && obs.reload<=0.1;
+    return selected;
+}
+#endif
+
 Action TankAgent::escapeVisibleShells(const Observation& obs, Action move) const {
     if (paths.empty()) return move;
     constexpr int horizon = 4;
@@ -2898,6 +3399,36 @@ Action TankAgent::escapeVisibleShells(const Observation& obs, Action move) const
             }
         }
     }
+#if PVP_TRADE_TRAPPED > 0
+    // No candidate cleared the shell: the hit lands whatever we do. Earlier
+    // defensive layers have already rotated the hull off its firing bearing and
+    // suppressed fire, so staying passive pays for the hit and forfeits the
+    // trade. Spend the frame on the return shot instead, and press forward -
+    // closing the range makes that shot more likely to connect, and a shorter
+    // range is also the only thing that makes the NEXT exchange cheaper.
+    if (best==-std::numeric_limits<double>::infinity()) {
+        double tradeBest=-std::numeric_limits<double>::infinity();
+        Action trade=move;
+        for (double drive : {1.0,0.0}) {
+            for (double turn : {turnToward(agentPose.angle,bearing(line)),move.turn,0.0,-1.0,1.0}) {
+                const Pose next=advance(agentPose,drive,turn);
+                if (!checkFeasible(1,next,0.02) || (next.pos-obs.zone).norm()>obs.zoneRadius-0.5)
+                    continue;
+                const Vec ray=unit(next.angle);
+                const bool aimed=range<10.0 &&
+                    (clearShot(next.pos,ray,enemyPos,1,HIT_RADIUS-0.04) ||
+                     clearShot(next.pos,ray,forecast[flight-1],flight,HIT_RADIUS-0.04));
+                // Closing is worth more than turning: the hull survives on the
+                // HP it can still take, and only a shorter range buys that.
+                const double merit=(aimed ? 3.0 : 0.0)
+                    +1.4*(range-(next.pos-enemyPos).norm())
+                    -0.004*std::abs(std::remainder(bearing(enemyPos-next.pos)-next.angle,360.0));
+                if (merit>tradeBest) { tradeBest=merit; trade={drive,turn,obs.reload<=0.1 && aimed}; }
+            }
+        }
+        if (tradeBest>-std::numeric_limits<double>::infinity()) return trade;
+    }
+#endif
     return selected;
 }
 

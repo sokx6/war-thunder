@@ -120,6 +120,9 @@ private:
     Action takeContactShot(const Observation& obs, Action move);
     Action finishContactShot(const Observation& obs, Action move) const;
     Action escapeVisibleShells(const Observation& obs, Action move) const;
+    Action contactPress(const Observation& obs, Action move) const;
+    Action stickyChase(const Observation& obs, Action move) const;
+    Action coverRetreat(const Observation& obs, Action move) const;
     Action enterShotRange(const Observation& obs, Action move);
     double lateralRoom(Vec position, Vec opponent, Vec zone, double radius) const;
     double reachableLateralRoom(Pose start, Vec opponent, Vec zone, double radius) const;
